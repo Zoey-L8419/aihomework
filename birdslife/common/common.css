@@ -1,0 +1,29 @@
+/* common.css —— 所有人必须引入 */
+:root {
+  --main-color: #66ccff ;      /*全站主题色 */
+  --bg-color: #fdf8ee;        /* 米白背景 */
+  --font: "PingFang SC", sans-serif;
+}
+
+body {
+  background: var(--bg-color);
+  font-family: var(--font);
+}
+
+.btn {                        /* 统一的按钮样式 */
+  background: var(--main-color);
+  color: #fff;
+  border-radius: 8px;
+  padding: 10px 24px;
+}
+
+.card {                       /* 统一的知识卡片弹窗样式 */
+  background: #fff;
+  border: 2px solid var(--main-color);
+  border-radius: 12px;
+}
+
+.back-btn {                   /* 统一的"返回主页"按钮 */
+  position: fixed;
+  top: 16px; left: 16px;
+}
