@@ -55,6 +55,89 @@
       user-select: none;
       white-space: nowrap;
     }
+
+    /* ===== 游戏结束画面（收集到发光方块后出现，可重新开始）===== */
+    #gameover {
+      position: fixed;
+      inset: 0;
+      z-index: 30;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      background: rgba(12, 20, 18, .62);
+      backdrop-filter: blur(3px);
+    }
+    #gameover.show { display: flex; }
+    #gameover .panel {
+      width: min(440px, 86vw);
+      padding: 32px 28px 26px;
+      border-radius: 22px;
+      text-align: center;
+      color: #243026;
+      background: linear-gradient(180deg, #fdf8e8 0%, #f3e7c8 100%);
+      border: 4px solid #8a5a32;
+      box-shadow: 0 18px 50px rgba(0, 0, 0, .35), inset 0 0 0 4px rgba(255,255,255,.55);
+      font-family: "Microsoft YaHei", system-ui, sans-serif;
+    }
+    #gameover h1 {
+      margin: 0 0 10px;
+      font-size: 34px;
+      letter-spacing: 4px;
+      color: #7a3f10;
+      text-shadow: 2px 2px 0 #ffd98a;
+    }
+    #gameover p {
+      margin: 0 0 22px;
+      font-size: 14px;
+      line-height: 1.8;
+      color: #5b4a34;
+    }
+    /* ===== 结束页收集进度条 ===== */
+    #gameover .progress-wrap { margin: 0 0 20px; }
+    #gameover .progress-label {
+      margin-bottom: 9px;
+      font-size: 13px;
+      letter-spacing: .5px;
+      color: #5b4a34;
+    }
+    #gameover .progress-label b { color: #b06b12; font-size: 16px; }
+    #gameover .progress-track {
+      position: relative;
+      height: 16px;
+      border-radius: 999px;
+      background: #e2d3b4;
+      border: 2px solid #b78a4e;
+      overflow: hidden;
+      box-shadow: inset 0 2px 4px rgba(0, 0, 0, .18);
+    }
+    #gameover .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #ffd76e 0%, #f0a53a 55%, #e07a24 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, .65);
+      transition: width .35s ease;
+    }
+    #restart-btn {
+      display: inline-block;
+      padding: 12px 34px;
+      border: 0;
+      border-radius: 999px;
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 2px;
+      color: #fff;
+      cursor: pointer;
+      background: linear-gradient(180deg, #6fbf4a 0%, #4a8f2f 100%);
+      box-shadow: 0 5px 0 #2f641c, 0 8px 18px rgba(0, 0, 0, .25);
+      transition: transform .08s ease, box-shadow .08s ease, filter .15s ease;
+      pointer-events: auto;
+    }
+    #restart-btn:hover { filter: brightness(1.07); }
+    #restart-btn:active {
+      transform: translateY(4px);
+      box-shadow: 0 1px 0 #2f641c, 0 3px 8px rgba(0, 0, 0, .25);
+    }
   </style>
 
   <!-- 让浏览器从 CDN 加载 Three.js；game-wagtail.js 也通过同一个 importmap 引用 -->
@@ -75,10 +158,24 @@
     WASD / 方向键：移动<br />
     鼠标移动：转动视角<br />
     滚轮：拉近 / 拉远<br />
-    点击地面、桌面、椅面、柜台：起飞降落
+    点击地面、桌面、椅面、柜台：起飞降落<br />
+    E：拾取 / 挖掘 / 互动
   </div>
 
   <div id="tip">点击桌子、椅子、柜台或地面，小鸟会飞过去并停住</div>
+
+  <!-- 游戏结束画面：收集到发光方块后显示 -->
+  <div id="gameover">
+    <div class="panel">
+      <h1>游戏完成！</h1>
+      <p>你找到了藏在关灯后的神秘发光方块，<br />白鹡鸰的寻宝之旅圆满结束。</p>
+      <div class="progress-wrap">
+        <div class="progress-label">你一共收集到了 <b id="progress-count">0</b> / <b id="progress-total">8</b> 个物品</div>
+        <div class="progress-track"><div id="progress-fill" class="progress-fill"></div></div>
+      </div>
+      <button id="restart-btn" type="button">重新开始</button>
+    </div>
+  </div>
 
   <script type="module">
     import * as THREE from "three";
@@ -233,6 +330,15 @@
       setLampVisual(ceilingLightOn);
     });
 
+    // 游戏结束画面：点击「重新开始」刷新页面，完整重置所有收集状态与场景
+    const gameoverDom = document.getElementById("gameover");
+    const progressFill = document.getElementById("progress-fill");
+    const progressCount = document.getElementById("progress-count");
+    const progressTotal = document.getElementById("progress-total");
+    document.getElementById("restart-btn").addEventListener("click", () => {
+      window.location.reload();
+    });
+
     function animate() {
         requestAnimationFrame(animate);
         const dt = Math.min(clock.getDelta(), 0.05);
@@ -252,6 +358,17 @@
         game.update(dt);
         game.draw();
         renderer.render(scene,camera);
+
+        // 收集到发光方块（game.gameWin）→ 弹出游戏结束画面
+        if (game.gameWin) {
+            gameoverDom.classList.add("show");
+            // 结束页进度条：显示本局一共收集到了 X / 8 个物品
+            const total = typeof game.totalItems === "number" ? game.totalItems : 8;
+            const got = typeof game.collectedCount === "number" ? game.collectedCount : 0;
+            if (progressCount) progressCount.textContent = String(got);
+            if (progressTotal) progressTotal.textContent = String(total);
+            if (progressFill) progressFill.style.width = (total > 0 ? (got / total) * 100 : 0) + "%";
+        }
     }
 
     animate();
