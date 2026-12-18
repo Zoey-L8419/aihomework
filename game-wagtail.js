@@ -130,6 +130,32 @@
 //   - 腿部撤回重做(参考实拍)：腿回归腹下(x±0.12)，更细(半径~0.014)、更长的两截等长斜腿，关节朝前→折角朝尾巴，细长脚趾
 //   - 头部 idle：每次只转一下(±90°)、停顿后转回，左右交替(idleHeadDir)，一轮2.2s
 // v33 修正腿部装反：膝关节改向尾巴侧(-z)凸出、下截向前下方回到脚踝，脚趾朝前(+z)、两侧趾外张
+// v34 本轮调整（屋顶降落 + 鸟巢 + 飞行体积碰撞 + 门洞可走出）：
+//   - 屋顶登记为可降落平台(name="landable-roof")；点击屋顶落点对齐屋顶顶面；屋顶整体也登记实体碰撞盒
+//   - 屋顶右后方新增鸟巢：细长圆柱树枝不均匀围成碗状(wood3 贴图)，随 store 销毁/投影
+//   - 全部碰撞盒补高度范围(minY/maxY)；地面行走按身高过滤 → 门楣不再挡路，可直接从右侧门洞走出/走入
+//   - 飞行改为体积碰撞(小方盒 vs 3D AABB)：撞墙/屋顶/货架/篱笆即停止并坠落；货架整体盒仅行走用(noFly)，飞行用真实板件盒
+//   - 飞行轨迹改为先垂直升空再水平飞+平滑落点，并从顶面滑行出边缘，保证屋顶等顶面能正常起降
+// v35 本轮调整（仅新增收集物品系统，原有小鸟/场景/灯光/碰撞/landables/降落逻辑全部保留不动）：
+//   - 8 件收集物（鸟蛋/树枝/种子/硬币/虫子/糖/冰淇淋/发光正方体）+ 2 处地面×挖掘标记：
+//     全部落地靠近才显示 #tip 提示，按 E 交互；发光 MeshStandardMaterial + 独立相位正弦浮动；
+//     地面×标记半透明持续 0.6~1.3 缩放闪烁；全部 visible 控制显隐；状态用独立布尔变量并导出
+//   - 发光正方体位置=柜子第三层中间绿色商品上方；仅顶灯关闭(页面 ceilingLightOn=false)且未通关时显示
+//   - 饼干/糖/冰淇淋等交互严格按 树枝→鸟巢→鸟蛋→冰淇淋 与 种子/硬币→虫子 的时序条件判定
+//   - 通关(gameWin=true)后所有收集/挖掘/组装交互锁定，#tip 只显示“游戏完成！”
+// v36 本轮调整（按新流程重排收集链 + 游戏结束画面；其余旧逻辑保留不动）：
+//   - 种子模型缩小；虫子改为蝗虫(节肢动物：分节腹/胸/头/触角/折翅/跳跃后腿/前中足)；×标记改半透明灰色
+//   - 鸟蛋可直接按 E 收集；鸟巢流程：无树枝“好像还差什么东西”→ 有树枝“按 E 组装鸟巢”→ 有蛋且已组装“按 E 把蛋物归原主”→ 冰淇淋出现
+//   - 硬币位点：挖硬币→拾取硬币→未收种子“好像可以埋点什么东西”(无键)/已收种子“要不要把种子埋下去，按 E 埋下种子”→ 埋下满5秒蝗虫出现→按E吃掉
+//   - 跳上柜台提示“有个罐子”(无互动键)；糖物品移除；关灯后发光方块出现，收集即通关
+//   - run-wagtail.html 新增游戏结束画面与「重新开始」按钮（点击刷新页面完整重置）
+// v37 本轮调整（模型/材质微调 + 恢复糖 + 结束页进度条）：
+//   - 蝗虫整体缩小(scale 0.58)并改棕色系；硬币改为多层金属质感（外圈亮金、内凹暗金、浮雕徽记、高光边缘）
+//   - 冰淇淋整体放大(scale 1.5)并抬高锚点；恢复「糖」物品：柜台右侧上方，靠近提示“按 E 拾取糖”
+//   - 结束画面新增进度条：显示“你一共收集到了 X / 8 个物品”（由 game.collectedCount / game.totalItems 提供）
+// v38 本轮修复（只改行走碰撞，其余小鸟/场景/飞行/收集逻辑全部不动）：
+//   - 走路时站在货架层板等高处不再跳过碰撞判定：按脚底~头顶高度范围对所有碰撞盒做判定（0.03 容差避免把脚下平台当障碍），
+//     货架整体盒标记 walkFloorOnly 仅地面生效，层板高度用背板/侧板/高位商品真实盒阻挡 → 不会再从背板穿出屋外
 // ============================================================================
 import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
 export default function makeWagtailGame(birdUser, scene, camera, renderer) {
@@ -173,7 +199,8 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
 
   let raycaster = null;
   let landables = [];                  // 可降落表面（射线检测目标）
-  let colliders = [];                  // 地面矩形碰撞盒 {minX,maxX,minZ,maxZ}
+  let colliders = [];                  // 碰撞盒 {minX,maxX,minZ,maxZ,minY?,maxY?,noFly?}（v34：带高度范围，供飞行体积碰撞使用）
+  let roofSurface = null;              // v34：屋顶可降落面信息 {y,minX,maxX,minZ,maxZ}，点击屋顶时把落点对齐到屋顶顶面
   const addedRoots = [];               // 所有加入 scene 的根节点，destroy 时清理
 
   // ---- 相机跟随状态 ----
@@ -185,6 +212,45 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
 
   // 灯光
   let showLightSwitchHint = false; // 是否显示按E开关灯提示
+
+  // ==========================================================================
+  // 【v35 新增·收集物品系统】独立状态布尔变量（初始化默认值严格按要求）
+  // ==========================================================================
+  let collected_branch = false;       // 树枝是否收集
+  let nestBuilt = false;              // 鸟巢是否组装完成
+  let collected_egg = false;          // 鸟蛋是否收集（拿在身上）
+  let eggPlaced = false;              // 鸟蛋是否放入鸟巢（物归原主）
+  let dug_seed = false;               // 种子是否挖掘出来
+  let collected_seed = false;         // 种子是否收集（拿在身上）
+  let dug_coin = false;               // 硬币是否挖掘并拾取
+  let seedPlanted = false;            // 种子是否已经埋下（原硬币位点）
+  let bugEaten = false;               // 蝗虫是否吃掉
+  let collected_candy = false;        // 糖收集（v37 恢复糖物品：柜台右侧上方，按 E 拾取）
+  let collected_icecream = false;     // 冰淇淋收集
+  let gameWin = false;                // 是否通关（拿到发光方块）
+
+  // 收集系统内部辅助状态
+  let coinRevealed = false;           // 硬币是否已挖出实体（未拾取前为 true）
+  let seedPlantedAt = -1;             // 埋下种子的时刻（elapsed），5 秒后蝗虫出现
+  let ceilingLightOn = true;          // 与页面顶灯同步（读取页面 SpotLight.visible）
+  let ceilingSpotRef = null;          // 页面创建的室内聚光灯引用
+  let activeHint = "";                // 当前应显示的提示文案
+  let activeAction = "";              // 当前可执行的交互标识
+  // 收集物模型 / 标记引用与位置锚点（init 中赋值）
+  let colBranch = null, colEgg = null, colSeed = null, colCoin = null, colBug = null;
+  let colCandy = null, colIcecream = null, colCube = null;
+  let seedMarker = null, coinMarker = null;
+  const colPos = {
+    branch: { x: -10.8, y: 0.62, z: 10 },
+    egg:    { x: -15.3, y: 8.7,  z: -17.3 },
+    seed:   { x: -2.4,  y: 0.62, z: 10 },
+    coin:   { x: 16.2,  y: 0.68, z: -2.4 },
+    bug:    { x: 16.2,  y: 0.62, z: -2.4 },
+    candy:  { x: 6.5,   y: 5.9,  z: -0.16 },
+    nest:   { x: 9.2,   y: 18.4, z: -11.2 },
+    ice:    { x: 9.2,   y: 19.95, z: -11.2 },
+    cube:   { x: -0.28, y: 8.18, z: -11.06 }
+  };
 
   // 提供给外层的操作提示
   const hint = "WASD 按镜头方向移动白鹡鸰；鼠标移动旋转视角、滚轮缩放；点击地面/桌面/椅面/柜台起飞并降落，收集全部 8 件物品！";
@@ -593,6 +659,8 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
     dom.addEventListener("pointermove", onPointerMove);
     dom.addEventListener("pointerleave", onPointerLeave);
     dom.addEventListener("wheel", onWheel, { passive: false });
+    // v35：收集系统 E 键交互（与页面原有 E 开关灯监听互不冲突：各自只在对应区域内生效）
+    window.addEventListener("keydown", onCollectKeyDown);
 
     // ------------------------------------------------------------------------
     // 1. 正方形草地地面（顶面 y=0，同时充当小鸟的移动边界）
@@ -633,7 +701,9 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
       if (collide) {
         colliders.push({
           minX: x - w / 2 + STORE_X, maxX: x + w / 2 + STORE_X,
-          minZ: z - d / 2 + STORE_Z, maxZ: z + d / 2 + STORE_Z
+          minZ: z - d / 2 + STORE_Z, maxZ: z + d / 2 + STORE_Z,
+          // v34：记录世界高度范围，用于飞行体积碰撞；地面行走按身高过滤（门楣等高空墙块不再挡路）
+          minY: y - h / 2, maxY: y + h / 2
         });
       }
       return mesh;
@@ -662,6 +732,104 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
     ]);
     roof.position.set(0, H + roofT / 2, frontEave / 2); // 后缘对齐后墙 -D/2，前缘延至 D/2+frontEave
     store.add(roof);
+
+    // ========================================================================
+    // 【v34 新增】① 屋顶登记为可降落平台；② 屋顶右后方用细长圆柱(树枝)围一个碗状鸟巢
+    // ========================================================================
+    roof.name = "landable-roof";
+    landables.push(roof);
+    const roofTopY = H + roofT;
+    roofSurface = {
+      y: roofTopY,
+      minX: STORE_X - roofW / 2 + 0.7, maxX: STORE_X + roofW / 2 - 0.7,
+      minZ: STORE_Z - D / 2 + 0.7, maxZ: STORE_Z + D / 2 + frontEave - 0.7
+    };
+    // 屋顶自身也是实心碰撞体：飞行从下方/侧面撞到屋顶会被挡住（落地时脚踩顶面 maxY，不会触发碰撞）
+    colliders.push({
+      minX: STORE_X - roofW / 2, maxX: STORE_X + roofW / 2,
+      minZ: STORE_Z - D / 2, maxZ: STORE_Z + D / 2 + frontEave,
+      minY: H, maxY: roofTopY
+    });
+
+    // 鸟巢：位于屋顶右后区（store 局部坐标 +x 右、-z 后），碗状由细长圆柱树枝层层围成：
+    //   底部圆盘 + 自下而上半径渐大的 5 圈树枝（角度/半径/高度/长度/粗细/倾角全部不均匀随机），
+    //   树枝沿碗壁切向并向外上方略翘，堆叠成真实的碗口；统一 wood3 像素木纹贴图，随 store 销毁/投影。
+    {
+      const nestGroup = new THREE.Group();
+      nestGroup.name = "bird-nest";
+      const NEST_LX = 9.2, NEST_LZ = -5.2;        // 屋顶右后区中心（store 局部坐标）
+      const NEST_Y = roofTopY;                    // 巢底落在屋顶顶面
+      const nestRand = (seed) => {
+        const v = Math.sin(seed * 91.7 + 127.1) * 43758.5453;
+        return v - Math.floor(v);
+      };
+      const MAT_NEST_TWIG = wood3Mat(1.5, 0.14);  // 树枝统一 wood3
+      // 碗底圆盘（封底）
+      const nestBase = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.8, 0.62, 0.16, 16),
+        wood3Mat(1.6, 0.16)
+      );
+      nestBase.position.set(NEST_LX, NEST_Y + 0.08, NEST_LZ);
+      nestGroup.add(nestBase);
+      // [高度(相对屋顶), 环绕半径, 根数]
+      const NEST_RINGS = [
+        [0.19, 0.72, 14], [0.35, 0.92, 16], [0.51, 1.12, 18],
+        [0.67, 1.34, 20], [0.83, 1.54, 18]
+      ];
+      const Y_AXIS = new THREE.Vector3(0, 1, 0);
+      let twigSeed = 0;
+      for (let ri = 0; ri < NEST_RINGS.length; ri++) {
+        const [ry, rr, cnt] = NEST_RINGS[ri];
+        for (let k = 0; k < cnt; k++) {
+          twigSeed += 1;
+          // 环向角度：在均匀间隔上叠加大幅随机偏移 → 摆放不均匀
+          const a = (k / cnt) * Math.PI * 2 + (nestRand(twigSeed * 1.7) - 0.5) * (Math.PI * 2 / cnt) * 1.5;
+          const rad = rr + (nestRand(twigSeed * 2.3) - 0.5) * 0.18;
+          const yy = NEST_Y + ry + (nestRand(twigSeed * 3.1) - 0.5) * 0.11;
+          const len = 0.95 + nestRand(twigSeed * 4.3) * 0.65;
+          const thick = 0.042 + nestRand(twigSeed * 5.1) * 0.024;
+          // 树枝方向：沿碗壁切向为主 + 向外上方翘起（倾角不均） → 层层叠成碗口
+          const tilt = 0.08 + nestRand(twigSeed * 6.7) * 0.26;
+          const outK = 0.55 + nestRand(twigSeed * 7.3) * 0.9;
+          const dir = new THREE.Vector3(
+            -Math.sin(a) + Math.cos(a) * tilt * outK,
+            tilt,
+            Math.cos(a) + Math.sin(a) * tilt * outK
+          ).normalize();
+          const twig = new THREE.Mesh(
+            new THREE.CylinderGeometry(thick, thick * 1.15, len, 6),
+            MAT_NEST_TWIG
+          );
+          twig.position.set(
+            NEST_LX + Math.cos(a) * rad + (nestRand(twigSeed * 8.1) - 0.5) * 0.12,
+            yy,
+            NEST_LZ + Math.sin(a) * rad + (nestRand(twigSeed * 8.7) - 0.5) * 0.12
+          );
+          twig.quaternion.setFromUnitVectors(Y_AXIS, dir);
+          nestGroup.add(twig);
+        }
+      }
+      // 碗口再横搭几根穿插枝，打破规整环圈感
+      for (let k = 0; k < 7; k++) {
+        twigSeed += 1;
+        const a = nestRand(twigSeed * 9.3) * Math.PI * 2;
+        const len = 1.25 + nestRand(twigSeed * 10.1) * 0.55;
+        const twig = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, len, 6), MAT_NEST_TWIG);
+        const r0 = 1.35 + nestRand(twigSeed * 11.7) * 0.16;
+        twig.position.set(
+          NEST_LX + Math.cos(a) * r0,
+          NEST_Y + 0.72 + nestRand(twigSeed * 12.3) * 0.24,
+          NEST_LZ + Math.sin(a) * r0
+        );
+        twig.quaternion.setFromUnitVectors(Y_AXIS, new THREE.Vector3(
+          -Math.sin(a) + Math.cos(a) * 0.4,
+          (nestRand(twigSeed * 13.1) - 0.5) * 0.3,
+          Math.cos(a) + Math.sin(a) * 0.4
+        ).normalize());
+        nestGroup.add(twig);
+      }
+      store.add(nestGroup);
+    }
 
     // 【地板贴图】店内地板按主面 (W-2wallT)×(D-2wallT) 平铺 floor_pixel，纹理格子大小与场景统一；碰撞/可降落不变。
     const MAT_FLOOR_PIXEL = tiledMat(TEX_FLOOR, "floor", W - wallT * 2, D - wallT * 2);
@@ -864,10 +1032,40 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
       landables.push(board);
     }
     // 【v10 改动】货架整体碰撞盒：宽度回退到 0.8W、进深加大往屋内延伸，maxZ 随加深后移（已含 STORE_Z 偏移）
+    // 【v34 飞行碰撞】整体盒只用于地面行走阻挡(noFly)，飞行碰撞改为下面的真实板件盒，避免飞到层板上被整体盒挡住
     colliders.push({
       minX: STORE_X + shelfX0 - 0.1, maxX: STORE_X + shelfX1 + 0.1,
       minZ: STORE_Z + (-D / 2 + wallT), maxZ: STORE_Z + (shelfZc + shelfDepth / 2),
+      minY: 0, maxY: shelfH,
+      noFly: true,
+      walkFloorOnly: true   // 【v38】仅在地面走路时阻挡；站在层板上走路改用下面背板/侧板/商品真实盒
     });
+    // 飞行用真实板件碰撞盒：背板 + 左右侧板 + 每块层板（薄板；踩在板顶时脚底=maxY 不会误判碰撞）
+    const shelfBackZc = -D / 2 + wallT + 0.06 * SHELF_SCALE;
+    colliders.push(
+      { // 背板
+        minX: STORE_X + shelfX0, maxX: STORE_X + shelfX1,
+        minZ: STORE_Z + shelfBackZc - shelfBackT / 2, maxZ: STORE_Z + shelfBackZc + shelfBackT / 2,
+        minY: 0, maxY: shelfH
+      },
+      { // 左侧板
+        minX: STORE_X + shelfX0, maxX: STORE_X + shelfX0 + shelfSideT,
+        minZ: STORE_Z + shelfZc - shelfDepth / 2, maxZ: STORE_Z + shelfZc + shelfDepth / 2,
+        minY: 0, maxY: shelfH
+      },
+      { // 右侧板
+        minX: STORE_X + shelfX1 - shelfSideT, maxX: STORE_X + shelfX1,
+        minZ: STORE_Z + shelfZc - shelfDepth / 2, maxZ: STORE_Z + shelfZc + shelfDepth / 2,
+        minY: 0, maxY: shelfH
+      }
+    );
+    for (const by of shelfBoardYs) {
+      colliders.push({
+        minX: STORE_X + shelfX0, maxX: STORE_X + shelfX1,
+        minZ: STORE_Z + shelfZc - shelfDepth / 2, maxZ: STORE_Z + shelfZc + shelfDepth / 2,
+        minY: by - shelfBoardT / 2, maxY: by + shelfBoardT / 2
+      });
+    }
 
     // 货架上层板零散摆放的方块商品（不密集）：
     //   【v19 星露谷像素材质】饮料=橙汽水瓶(像素竖纹)+金盖、零食盒=番茄红包装(格纹)、书本=深蓝封面(格纹)，均纯代码着色无贴图。
@@ -988,6 +1186,12 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
     addBox(wallSpanX, fr * 0.7, decoWinW, rightWallX, decoWinY, decoWinZ, woodMat(decoWinW, fr * 0.7), false); // 横梃
     // 玻璃嵌在框内（贯穿墙厚、半透明 MAT_GLASS，室内外都能看到、封闭死不可通行）
     addBox(wallT + 0.06, decoWinH, decoWinW, rightWallX, decoWinY, decoWinZ, MAT_GLASS, false);
+    // 【v34 飞行碰撞】封闭装饰窗玻璃登记为实体盒（高空，不影响地面行走），飞行不会穿窗而过
+    colliders.push({
+      minX: STORE_X + rightWallX - wallT / 2, maxX: STORE_X + rightWallX + wallT / 2,
+      minZ: STORE_Z + decoWinZ - decoWinW / 2, maxZ: STORE_Z + decoWinZ + decoWinW / 2,
+      minY: decoWinY - decoWinH / 2, maxY: decoWinY + decoWinH / 2
+    });
 
     scene.add(store);
     addedRoots.push(store);
@@ -1039,8 +1243,8 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
     // 水平覆盖范围保持与柱子/横杆一致（maxY 不参与现有 2D 碰撞判定，故不影响游戏逻辑）。
     const fenceHalfT = 0.15; // 碰撞半厚，覆盖柱子 0.25 与横杆 0.14
     colliders.push(
-      { minX: fenceX0 - fenceHalfT, maxX: -11 + fenceHalfT, minZ: fenceZ0 - fenceHalfT, maxZ: fenceZ0 + fenceHalfT, maxY: fenceH },
-      { minX: fenceX0 - fenceHalfT, maxX: fenceX0 + fenceHalfT, minZ: 11 - fenceHalfT, maxZ: fenceZ0 + fenceHalfT, maxY: fenceH }
+      { minX: fenceX0 - fenceHalfT, maxX: -11 + fenceHalfT, minZ: fenceZ0 - fenceHalfT, maxZ: fenceZ0 + fenceHalfT, minY: 0, maxY: fenceH },
+      { minX: fenceX0 - fenceHalfT, maxX: fenceX0 + fenceHalfT, minZ: 11 - fenceHalfT, maxZ: fenceZ0 + fenceHalfT, minY: 0, maxY: fenceH }
     );
 
     // ------------------------------------------------------------------------
@@ -1056,6 +1260,12 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
     scene.add(table);
     addedRoots.push(table);
     landables.push(table);
+    // 【v34 飞行碰撞】桌面实体盒（高度高，不影响地面行走）；踩在桌面上时脚底=maxY 不会误判
+    colliders.push({
+      minX: tableX - 4.5 * T / 2, maxX: tableX + 4.5 * T / 2,
+      minZ: tableZ - 1.6 * T / 2, maxZ: tableZ + 1.6 * T / 2,
+      minY: tableTopH - 0.125 * T, maxY: tableTopH + 0.125 * T
+    });
 
     for (const dx of [-2.0 * T, 2.0 * T]) {
       for (const dz of [-0.6 * T, 0.6 * T]) {
@@ -1066,6 +1276,7 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
         colliders.push({
           minX: leg.position.x - 0.18, maxX: leg.position.x + 0.18,
           minZ: leg.position.z - 0.18, maxZ: leg.position.z + 0.18,
+          minY: leg.position.y - 0.425 * T, maxY: leg.position.y + 0.425 * T
         });
       }
     }
@@ -1086,6 +1297,7 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
     colliders.push({
       minX: bench.position.x - 1.9 * T, maxX: bench.position.x + 1.9 * T,
       minZ: bench.position.z - 0.4 * T, maxZ: bench.position.z + 0.4 * T,
+      minY: 0, maxY: benchTopH + 0.11 * T
     });
 
     const chair = new THREE.Group();
@@ -1113,6 +1325,13 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
     colliders.push({
       minX: chairX - 0.9 * T, maxX: chairX + 0.9 * T,
       minZ: chairZ - 0.85 * T, maxZ: chairZ + 0.85 * T,
+      minY: 0, maxY: seatH + 0.075 * T
+    });
+    // 椅背单独实体盒（高 1.5~4.5，细薄、只拦飞行，不影响坐面降落）
+    colliders.push({
+      minX: chairX - 0.6 * T, maxX: chairX + 0.6 * T,
+      minZ: chairZ - 0.5 * T - 0.06 * T, maxZ: chairZ - 0.5 * T + 0.06 * T,
+      minY: seatH + 0.45 * T - 0.5 * T, maxY: seatH + 0.45 * T + 0.5 * T
     });
 
     // ------------------------------------------------------------------------
@@ -1222,6 +1441,7 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
     // ---------- ② 地块左后角 L 型荷花丛【v22 放大+精细建模】：整体放大到接近房子一半高(H/2=9)，参考真实形态 ----------
     const lotusGroup = new THREE.Group();
     const lotusLeaves = []; // 收集荷叶中心基板 mesh + 半径，稍后挑两片最大的登记为 landables
+    const lotusFlowerAnchors = []; // v35：记录每朵荷花中心世界坐标，供鸟蛋定位
     let lotusSeed = 2000;
     // 小方块生成器：尺寸/位置微随机、可绕 y 微转，避免整齐网格
     const addLotusCube = (w, h, d, x, y, z, mat, spin) => {
@@ -1272,6 +1492,7 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
     };
     // 【v23·荷花加密】仅 4 朵，花瓣适度加密（外层 8→10、内层 6→8），每朵更饱满密实。
     const makeLotusFlower = (cx, cy, cz, sc) => {
+      lotusFlowerAnchors.push({ x: cx, y: cy, z: cz }); // v35：记录荷花坐标（仅新增记录，不改建模）
       for (let p = 0; p < 10; p++) {
         const ang = (p / 10) * Math.PI * 2;
         for (let s = 0; s < 3; s++) {
@@ -1378,6 +1599,292 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
     scene.add(lotusGroup);
     addedRoots.push(lotusGroup);
 
+    // ========================================================================
+    // 【v35 新增·收集物品系统建模】仅新增模型与状态，不改动上方任何旧场景/碰撞/landables
+    //   所有模型直接加入 scene + addedRoots（destroy 自动清理）；显隐统一由 visible 控制。
+    //   发光材质统一 MeshStandardMaterial（开启 emissive / emissiveIntensity）。
+    // ========================================================================
+    const collectGlowMat = (color, emissive, intensity) =>
+      new THREE.MeshStandardMaterial({
+        color, emissive, emissiveIntensity: intensity, roughness: 0.45, metalness: 0.15
+      });
+
+    // 定位锚点（世界坐标）
+    const eggFlower = lotusFlowerAnchors.length >= 4
+      ? lotusFlowerAnchors[3]
+      : (lotusFlowerAnchors.length ? lotusFlowerAnchors[lotusFlowerAnchors.length - 1] : { x: -15.3, y: 7.71, z: -17.3 });
+    colPos.egg.x = eggFlower.x;
+    colPos.egg.y = eggFlower.y + 0.95;
+    colPos.egg.z = eggFlower.z;
+    colPos.nest.x = 9.2; colPos.nest.z = STORE_Z - 5.2;      // 与 v34 鸟巢同点
+    colPos.nest.y = roofTopY;
+    colPos.ice.x = colPos.nest.x; colPos.ice.z = colPos.nest.z;
+    colPos.ice.y = roofTopY + 1.78;                          // 【v37】冰淇淋放大后抬高悬浮锚点
+    colPos.candy.x = 6.5;                                    // 柜台右侧上方（柜台面 y=5.1，糖悬浮其上）
+    colPos.candy.z = STORE_Z + counterZ;
+    colPos.candy.y = counterH + 0.1 + 0.8;
+    { // 发光方块：柜子第三层中间绿色商品（gi=17）正上方
+      const s17 = SHELF_SCALE * 0.8;
+      colPos.cube.x = STORE_X + (-0.2 * SHELF_SCALE);
+      colPos.cube.y = shelfBoardYs[2] + shelfBoardT / 2 + 0.45 * s17 + 0.8;
+      colPos.cube.z = STORE_Z + shelfZc + shelfDepth * 0.22;
+    }
+
+    const registerCollectRoot = (g, name) => {
+      g.name = name;
+      scene.add(g);
+      addedRoots.push(g);
+      return g;
+    };
+
+    // ---- 1. 鸟蛋（荷花上方，初始显示）----
+    colEgg = new THREE.Group();
+    {
+      const mat = collectGlowMat(0xfff6e2, 0xffe0a0, 0.75);
+      const eggMesh = new THREE.Mesh(new THREE.SphereGeometry(0.3, 16, 12), mat);
+      eggMesh.scale.set(0.85, 1.18, 0.85);
+      colEgg.add(eggMesh);
+    }
+    colEgg.position.set(colPos.egg.x, colPos.egg.y, colPos.egg.z);
+    registerCollectRoot(colEgg, "collect-egg");
+
+    // ---- 2. 树枝（桌子左边底下，初始显示）----
+    colBranch = new THREE.Group();
+    {
+      const mat = collectGlowMat(0x9b6a35, 0x6a3410, 0.55);
+      const main = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.095, 1.15, 7), mat);
+      main.rotation.z = Math.PI / 2 - 0.16;
+      colBranch.add(main);
+      const twig = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.065, 0.55, 6), mat);
+      twig.position.set(0.18, 0.13, 0.04);
+      twig.rotation.z = -0.75;
+      colBranch.add(twig);
+    }
+    colBranch.position.set(colPos.branch.x, colPos.branch.y, colPos.branch.z);
+    registerCollectRoot(colBranch, "collect-branch");
+
+    // ---- 3. 种子（桌子右边底下，初始隐藏；体型缩小）----
+    colSeed = new THREE.Group();
+    {
+      const mat = collectGlowMat(0xc5953f, 0x7c4a12, 0.65);
+      const seedMesh = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 10), mat);
+      seedMesh.scale.set(0.8, 1.2, 0.8);
+      colSeed.add(seedMesh);
+    }
+    colSeed.position.set(colPos.seed.x, colPos.seed.y, colPos.seed.z);
+    colSeed.visible = false;
+    registerCollectRoot(colSeed, "collect-seed");
+
+    // ---- 4. 硬币（地块右侧门前，初始隐藏）----
+    // 【v37】改为多层金属质感：主体金色高金属度 + 亮边外圈 + 内凹暗金面 + 浮雕菱形徽记 + 四颗铆珠
+    colCoin = new THREE.Group();
+    {
+      const goldBody = new THREE.MeshStandardMaterial({
+        color: 0xf7c948, emissive: 0xc98a12, emissiveIntensity: 0.55,
+        metalness: 0.75, roughness: 0.22
+      });
+      const goldBright = new THREE.MeshStandardMaterial({
+        color: 0xfff2b0, emissive: 0xffc23c, emissiveIntensity: 1.15,
+        metalness: 0.85, roughness: 0.12
+      });
+      const goldDeep = new THREE.MeshStandardMaterial({
+        color: 0xb5761a, emissive: 0x7a4a05, emissiveIntensity: 0.45,
+        metalness: 0.7, roughness: 0.42
+      });
+
+      // 币身（圆面朝 ±Z 竖立）
+      const coinMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.1, 28), goldBody);
+      coinMesh.rotation.x = Math.PI / 2;
+      colCoin.add(coinMesh);
+
+      // 外圈亮金轮缘（凸出币面，形成高光边）
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.05, 8, 28), goldBright);
+      colCoin.add(rim);
+
+      // 内外两面：内凹暗金面 + 浮雕徽记 + 四颗小铆珠（正反都做，旋转时两面都有细节）
+      for (const sz of [-1, 1]) {
+        // 内凹暗金盘面（略薄，比币面内收，形成台阶）
+        const face = new THREE.Mesh(new THREE.CylinderGeometry(0.245, 0.245, 0.02, 24), goldDeep);
+        face.rotation.x = Math.PI / 2;
+        face.position.z = sz * 0.055;
+        colCoin.add(face);
+        // 浮雕菱形徽记（旋转 45° 的方片）
+        const emblem = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.15, 0.035), goldBright);
+        emblem.rotation.z = Math.PI / 4;
+        emblem.position.z = sz * 0.072;
+        colCoin.add(emblem);
+        // 徽记中心小凹点
+        const coreDot = new THREE.Mesh(new THREE.SphereGeometry(0.038, 10, 8), goldDeep);
+        coreDot.position.z = sz * 0.085;
+        colCoin.add(coreDot);
+        // 四颗铆珠（围绕徽记）
+        for (const [ex, ey] of [[0.165, 0.0], [-0.165, 0.0], [0.0, 0.165], [0.0, -0.165]]) {
+          const bead = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 6), goldDeep);
+          bead.position.set(ex, ey, sz * 0.068);
+          colCoin.add(bead);
+        }
+      }
+    }
+    colCoin.position.set(colPos.coin.x, colPos.coin.y, colPos.coin.z);
+    colCoin.visible = false;
+    registerCollectRoot(colCoin, "collect-coin");
+
+    // ---- 5. 蝗虫（节肢动物，硬币原挖掘点位，初始隐藏）----
+    // 【v37】整体缩小(scale 0.58) + 改棕色系（土棕体/深棕足/浅褐翅）
+    colBug = new THREE.Group();
+    {
+      const bodyMat = collectGlowMat(0x8b5a2e, 0x4a2a0c, 0.6);
+      const limbMat = collectGlowMat(0x6b4423, 0x331d08, 0.5);
+      const wingMat = collectGlowMat(0xa9814a, 0x5c3f1c, 0.45);
+      const eyeMat = collectGlowMat(0x2a1c10, 0x140c04, 0.25);
+      const V3 = THREE.Vector3;
+      const limb = (ax, ay, az, bx, by, bz, r, mat) => {
+        const a = new V3(ax, ay, az), b = new V3(bx, by, bz);
+        const dir = new V3().subVectors(b, a);
+        const len = dir.length();
+        const mesh = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.8, len, 6), mat);
+        mesh.position.copy(a).addScaledVector(dir, 0.5);
+        mesh.quaternion.setFromUnitVectors(new V3(0, 1, 0), dir.normalize());
+        colBug.add(mesh);
+        return mesh;
+      };
+
+      // 腹部（分节）+ 胸 + 头
+      const abSegs = [[-0.30, 0.085], [-0.19, 0.11], [-0.07, 0.12]];
+      for (const [zz, rr] of abSegs) {
+        const s = new THREE.Mesh(new THREE.SphereGeometry(rr, 10, 8), bodyMat);
+        s.position.set(0, 0.02, zz);
+        s.scale.set(1, 0.8, 1.05);
+        colBug.add(s);
+      }
+      const thorax = new THREE.Mesh(new THREE.SphereGeometry(0.125, 12, 10), bodyMat);
+      thorax.position.set(0, 0.03, 0.08);
+      thorax.scale.set(1, 0.95, 1.15);
+      colBug.add(thorax);
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.105, 12, 10), bodyMat);
+      head.position.set(0, 0.035, 0.25);
+      colBug.add(head);
+      for (const sx of [-1, 1]) {
+        const eye = new THREE.Mesh(new THREE.SphereGeometry(0.032, 8, 6), eyeMat);
+        eye.position.set(sx * 0.075, 0.075, 0.3);
+        colBug.add(eye);
+        // 触角（细长）
+        limb(sx * 0.045, 0.1, 0.32, sx * 0.11, 0.31, 0.6, 0.009, limbMat);
+        // 折叠的翅（两片，覆盖背部）
+        const wing = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.02, 0.52), wingMat);
+        wing.position.set(sx * 0.065, 0.155, -0.09);
+        wing.rotation.y = sx * 0.1;
+        wing.rotation.z = -sx * 0.16;
+        colBug.add(wing);
+        // 大跳跃后腿：股节向上后折 + 胫节向下后斜
+        const hipX = sx * 0.1, kneeX = sx * 0.225, footX = sx * 0.285;
+        limb(hipX, 0.02, 0.1, kneeX, 0.23, -0.16, 0.036, limbMat);
+        const knee = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 6), limbMat);
+        knee.position.set(kneeX, 0.23, -0.16);
+        colBug.add(knee);
+        limb(kneeX, 0.23, -0.16, footX, -0.3, -0.48, 0.019, limbMat);
+        // 前足 + 中足
+        limb(sx * 0.075, -0.03, 0.2, sx * 0.145, -0.26, 0.25, 0.016, limbMat);
+        limb(sx * 0.09, -0.02, 0.06, sx * 0.155, -0.28, 0.04, 0.016, limbMat);
+      }
+    }
+    colBug.position.set(colPos.bug.x, colPos.bug.y, colPos.bug.z);
+    colBug.scale.setScalar(0.58); // 【v37】整体缩小
+    colBug.visible = false;
+    registerCollectRoot(colBug, "collect-bug");
+
+    // ---- 6. 糖（柜台右侧上方，初始显示；靠近按 E 拾取）----
+    // 【v37】恢复糖物品：位置=柜台右半段上方，与“有个罐子”提示共存（靠近糖优先显示拾取糖）
+    colCandy = new THREE.Group();
+    {
+      const mat = collectGlowMat(0xff7fb0, 0xd62e73, 0.7);
+      const body = new THREE.Mesh(new THREE.SphereGeometry(0.24, 16, 12), mat);
+      body.scale.set(0.95, 0.85, 0.95);
+      colCandy.add(body);
+      // 糖纸两端扭结
+      const wrapMat = collectGlowMat(0xffc2da, 0xe86a9a, 0.6);
+      for (const sx of [-1, 1]) {
+        const wrap = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.32, 10), wrapMat);
+        wrap.rotation.z = sx * Math.PI / 2;
+        wrap.position.x = sx * 0.32;
+        colCandy.add(wrap);
+        // 糖纸卷边小环
+        const tie = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.018, 6, 12), wrapMat);
+        tie.rotation.y = Math.PI / 2;
+        tie.position.x = sx * 0.2;
+        colCandy.add(tie);
+      }
+    }
+    colCandy.position.set(colPos.candy.x, colPos.candy.y, colPos.candy.z);
+    registerCollectRoot(colCandy, "collect-candy");
+
+    // ---- 7. 冰淇淋（鸟巢上面，初始隐藏；【v37】整体放大）----
+    colIcecream = new THREE.Group();
+    {
+      const coneMat = collectGlowMat(0xd9a05a, 0x7a4a1a, 0.45);
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.62, 10), coneMat);
+      cone.rotation.x = Math.PI; // 锥尖朝下
+      cone.position.y = -0.2;
+      colIcecream.add(cone);
+      // 蛋筒口的卷边
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.235, 0.035, 6, 14), coneMat);
+      rim.rotation.x = Math.PI / 2;
+      rim.position.y = 0.08;
+      colIcecream.add(rim);
+      const scoopMat = collectGlowMat(0xffa9c8, 0xe86a8a, 0.65);
+      const scoop = new THREE.Mesh(new THREE.SphereGeometry(0.27, 16, 12), scoopMat);
+      scoop.position.y = 0.2;
+      colIcecream.add(scoop);
+      const cherryMat = collectGlowMat(0xff4646, 0xc01616, 0.7);
+      const cherry = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 8), cherryMat);
+      cherry.position.y = 0.48;
+      colIcecream.add(cherry);
+      colIcecream.scale.setScalar(1.5); // 【v37】整体放大 1.5 倍
+    }
+    colIcecream.position.set(colPos.ice.x, colPos.ice.y, colPos.ice.z);
+    colIcecream.visible = false;
+    registerCollectRoot(colIcecream, "collect-icecream");
+
+    // ---- 8. 发光正方体（柜子第三层中间绿色物体上方，初始隐藏）----
+    colCube = new THREE.Group();
+    {
+      const coreMat = collectGlowMat(0x7ef2ff, 0x2fd8ff, 2.0);
+      const core = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.72, 0.72), coreMat);
+      colCube.add(core);
+      const haloMat = new THREE.MeshStandardMaterial({
+        color: 0x8ff6ff, emissive: 0x38e0ff, emissiveIntensity: 1.2,
+        transparent: true, opacity: 0.18, depthWrite: false, roughness: 0.3
+      });
+      const halo = new THREE.Mesh(new THREE.BoxGeometry(0.94, 0.94, 0.94), haloMat);
+      colCube.add(halo);
+    }
+    colCube.position.set(colPos.cube.x, colPos.cube.y, colPos.cube.z);
+    colCube.visible = false;
+    registerCollectRoot(colCube, "collect-cube");
+
+    // ---- 地面半透明 × 挖掘标记（半透明灰色，只作提示，不可收集；不抬高）----
+    const makeDigMarker = (x, z, name) => {
+      const g = new THREE.Group();
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0x9a9a9a, emissive: 0x555555, emissiveIntensity: 0.3,
+        transparent: true, opacity: 0.5, depthWrite: false, roughness: 0.9, metalness: 0.0
+      });
+      const barA = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.03, 0.2), mat);
+      barA.rotation.y = Math.PI / 4;
+      g.add(barA);
+      const barB = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.03, 0.2), mat);
+      barB.rotation.y = -Math.PI / 4;
+      g.add(barB);
+      g.position.set(x, 0.035, z);
+      g.renderOrder = 2;
+      scene.add(g);
+      addedRoots.push(g);
+      g.name = name;
+      return g;
+    };
+    seedMarker = makeDigMarker(colPos.seed.x, colPos.seed.z, "dig-marker-seed");
+    coinMarker = makeDigMarker(colPos.coin.x, colPos.coin.z, "dig-marker-coin");
+
     // 相机初始摆位（房子在中间，鸟在门口草地）
     camera.position.set(birdPos.x, 7, birdPos.z + 12);
     camera.lookAt(birdPos.x, birdPos.y + 0.9, birdPos.z);
@@ -1418,7 +1925,17 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
   // 仅在地面行走（未飞行且高度接近地面）时调用
   // ============================================================================
   function resolveCollisions() {
+    const bodyLo = birdPos.y;
+    const bodyHi = birdPos.y + 1.0; // 行走时小鸟身体高度范围（脚底~头顶）
     for (const b of colliders) {
+      // 【v34】高度过滤：门楣(门洞上方)、封闭高窗、商品、桌面等不与地面身体高度重叠的碰撞盒不再阻挡 → 可直接从门洞走出
+      // 【v38】站在货架层板等高处走路同样生效：脚底 == 所站平台顶面 maxY，故用 0.03 容差视为不重叠（不会把脚下平台当障碍）；
+      //   背板 / 侧板 / 墙面 / 高位商品盒照常挡住 → 不会再穿出货架背板。
+      if (b.minY !== undefined && b.maxY !== undefined) {
+        if (bodyHi <= b.minY + 0.02 || bodyLo >= b.maxY - 0.03) continue;
+      }
+      // 货架整体盒只用于地面阻挡(walkFloorOnly)：离开地面（站在层板上）时跳过，避免自己脚下整体盒把小鸟挡住
+      if (b.walkFloorOnly && bodyLo >= 0.8) continue;
       // 快速排除
       if (birdPos.x < b.minX - BIRD_R || birdPos.x > b.maxX + BIRD_R ||
           birdPos.z < b.minZ - BIRD_R || birdPos.z > b.maxZ + BIRD_R) continue;
@@ -1484,6 +2001,67 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
   }
 
   // ============================================================================
+  // 【v34 飞行体积碰撞】把飞行中的小鸟近似为竖直小方盒，与带高度范围的碰撞盒做 AABB 检测。
+  //   命中即结束飞行并让小鸟原地坠落（撞墙/撞屋顶/撞货架都不会再穿模）。
+  //   注意：站在可降落面顶面时脚底 y == 盒顶 maxY，故用 >= maxY-0.02 视为不重叠，保证正常起降。
+  // ============================================================================
+  const FLY_BIRD_R = 0.38;
+  const FLY_BIRD_H = 0.85;
+  const _flyPos = new THREE.Vector3();
+  function flightBlocked(x, y, z) {
+    const hi = y + FLY_BIRD_H;
+    for (const b of colliders) {
+      if (b.noFly) continue;
+      const bMinY = b.minY === undefined ? 0 : b.minY;
+      const bMaxY = b.maxY === undefined ? 1e9 : b.maxY;
+      if (hi <= bMinY + 0.001 || y >= bMaxY - 0.02) continue;
+      if (x + FLY_BIRD_R <= b.minX || x - FLY_BIRD_R >= b.maxX) continue;
+      if (z + FLY_BIRD_R <= b.minZ || z - FLY_BIRD_R >= b.maxZ) continue;
+      return true;
+    }
+    return false;
+  }
+
+  // 贴顶滑行：如果小鸟上一帧在某个碰撞盒顶面之上(refY)，而本帧轨迹下压到该顶面以下，
+  //   则把脚底钳在最高那个顶面上（从屋顶/桌面等顶面起飞时先沿顶面滑出边缘，不会被自己的落脚面挡住）。
+  function flightSkimTop(x, z, refY) {
+    let top = null;
+    for (const b of colliders) {
+      if (b.noFly) continue;
+      const bMaxY = b.maxY === undefined ? 1e9 : b.maxY;
+      if (bMaxY > refY + 0.05 || bMaxY < refY - 8) continue;
+      if (x + FLY_BIRD_R <= b.minX || x - FLY_BIRD_R >= b.maxX) continue;
+      if (z + FLY_BIRD_R <= b.minZ || z - FLY_BIRD_R >= b.maxZ) continue;
+      if (top === null || bMaxY > top) top = bMaxY;
+    }
+    return top;
+  }
+
+  // 飞行轨迹：竖直方向前 35% 快速升到最高点(> 目标高度)，最后 65% 边水平移动边平滑落到目标点。
+  //   v34：垂直起降式弧线 —— 先在原地升空再水平飞，避免刚起飞就被身旁高台边缘擦到；
+  //   高点目标(如屋顶)也能先从上方越过檐口再落上去，不会从侧面/下方钻进屋顶。
+  function flightPosAt(t, out) {
+    // 原版抛物线：全程x/z同时前进，y用正弦做拱起，没有原地升空阶段
+    const horiz = t * t * (3 - 2 * t); // 水平缓入缓出插值 0→1
+    const apex = Math.max(flyFrom.y, flyTo.y) + flyPeak;
+    // 正弦抛物线：t=0起点，t=0.5最高点，t=1落到目标高度
+    const arc = Math.sin(t * Math.PI);
+    const y = flyFrom.y + (apex - flyFrom.y) * arc + (flyTo.y - flyFrom.y) * t;
+
+    out.set(
+      flyFrom.x + (flyTo.x - flyFrom.x) * horiz,
+      y,
+      flyFrom.z + (flyTo.z - flyFrom.z) * horiz
+    );
+}
+  // 给定飞行进度 t，算出带"贴顶滑行"修正后的候选位置
+  function flightCandidateAt(t, prevY, out) {
+    flightPosAt(t, out);
+    const skimY = flightSkimTop(out.x, out.z, prevY);
+    if (skimY !== null && out.y < skimY) out.y = skimY;
+  }
+
+  // ============================================================================
   // 起飞核心逻辑：由 NDC 坐标射线求落点，启动弧线飞行
   // 点击任意 landable 表面（地面/桌面/椅面/柜台/店内地板），鸟精确飞过去落下
   // ============================================================================
@@ -1494,11 +2072,18 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
     const hits = raycaster.intersectObjects(landables, false);
     if (hits.length === 0) return;  // 点击的不是可降落表面 → 不飞行
 
+    const hitObj = hits[0].object;
     const target = hits[0].point.clone();
     // 目标点限制在草地范围内；高度=被点击表面高度（桌面就落在桌面上）
     target.x = Math.max(-BOUND, Math.min(BOUND, target.x));
     target.z = Math.max(-BOUND, Math.min(BOUND, target.z));
     target.y = hits[0].point.y;
+    // 【v34 屋顶】点到屋顶(含檐口侧面/边缘)时，落点统一对齐到屋顶顶面并夹在屋顶范围内
+    if (hitObj && hitObj.name === "landable-roof" && roofSurface) {
+      target.x = Math.max(roofSurface.minX, Math.min(roofSurface.maxX, target.x));
+      target.z = Math.max(roofSurface.minZ, Math.min(roofSurface.maxZ, target.z));
+      target.y = roofSurface.y;
+    }
 
     const dist = birdPos.distanceTo(target);
     flying = true;
@@ -1508,6 +2093,299 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
     // 【修改】中远距离飞行时间拉长一些，弧线更自然
     flyDur = Math.max(0.35, Math.min(1.2, dist / 14));
     flyPeak = Math.min(3.5, 1.0 + dist * 0.08);  // 抛物线最高点随距离增大
+  }
+
+  // ============================================================================
+  // 【v35 收集物品系统】—— 与原有小鸟运动/灯光逻辑完全分离，仅在 update 末尾调用一次
+  // ============================================================================
+
+  // 读取页面顶灯开关状态：不新增光源、不改动页面；只读取页面已创建 SpotLight 的 visible
+  function readCeilingLightOn() {
+    if (!ceilingSpotRef || !ceilingSpotRef.parent) {
+      ceilingSpotRef = null;
+      for (let i = 0; i < scene.children.length; i++) {
+        const o = scene.children[i];
+        if (o && o.isSpotLight) { ceilingSpotRef = o; break; }
+      }
+    }
+    if (!ceilingSpotRef) return true; // 页面尚未挂灯时按“开灯”处理（方块隐藏）
+    return ceilingSpotRef.visible !== false;
+  }
+
+  // 取小鸟脚下实际支撑面的 name（用于柜台“有个罐子”提示；与 findSupportY 判定一致）
+  function getSupportObjectName() {
+    raycaster.set(_v1.set(birdPos.x, birdPos.y + 0.9, birdPos.z), _down);
+    raycaster.far = 3.2;
+    const hits = raycaster.intersectObjects(landables, false);
+    for (const hit of hits) {
+      if (hit.point.y > birdPos.y + 0.45) continue;
+      return hit.object.name || "";
+    }
+    return "";
+  }
+
+  function isLocustReady() {
+    return seedPlanted && seedPlantedAt >= 0 && (elapsed - seedPlantedAt) >= 5;
+  }
+
+  // 按当前布尔状态统一刷新全部新增模型/标记的显隐（visible 控制）
+  function syncCollectVisibility() {
+    if (!colBranch) return;
+    colBranch.visible = !collected_branch;                       // 树枝：拾取后消失
+    colEgg.visible = !collected_egg && !eggPlaced;               // 鸟蛋：拾取后隐藏（放入巢后也不显示）
+    colSeed.visible = dug_seed && !collected_seed;               // 种子：挖出后出现，拾取后消失
+    colCoin.visible = coinRevealed && !dug_coin;                 // 硬币：挖出后出现，拾取后消失
+    colBug.visible = isLocustReady() && !bugEaten;               // 蝗虫：埋下种子满 5 秒后出现
+    colCandy.visible = !collected_candy;                         // 糖：拾取后消失（v37 恢复）
+    colIcecream.visible = eggPlaced && !collected_icecream;      // 冰淇淋：鸟蛋入巢后出现
+    colCube.visible = (!ceilingLightOn) && !gameWin;             // 发光方块：关灯且未通关才显示
+    seedMarker.visible = !dug_seed;                              // 种子×标记：挖掘后隐藏
+    coinMarker.visible = !coinRevealed;                          // 硬币×标记：挖掘后隐藏
+  }
+
+  // 每帧：浮动动画 / 标记闪烁 / 可见性 / 距离检测 / #tip 文案
+  function updateCollectSystem(dt) {
+    if (!colBranch) return; // 未初始化完成时安全跳过
+
+    ceilingLightOn = readCeilingLightOn();
+    syncCollectVisibility();
+
+    // ---- 1) 所有实体物品：统一正弦上下浮动（各自独立相位，不同步）----
+    const bob = (obj, anchor, phase, amp, speed) => {
+      if (obj.visible) obj.position.y = anchor.y + Math.sin(elapsed * speed + phase) * amp;
+    };
+    bob(colBranch,   colPos.branch, 0.35, 0.12, 1.9);
+    bob(colEgg,      colPos.egg,    1.55, 0.12, 2.15);
+    bob(colSeed,     colPos.seed,   2.85, 0.11, 1.75);
+    bob(colCoin,     colPos.coin,   4.10, 0.12, 2.35);
+    bob(colBug,      colPos.bug,    5.30, 0.09, 2.05);
+    bob(colCandy,    colPos.candy,  0.95, 0.12, 2.25);
+    bob(colIcecream, colPos.ice,    3.65, 0.14, 1.85);
+    bob(colCube,     colPos.cube,   2.20, 0.12, 2.45);
+
+    // ---- 2) 挖掘标记 ×：贴地不抬高，scale 在 0.6~1.3 之间循环缩放闪烁 ----
+    if (seedMarker.visible) {
+      const s = 0.95 + Math.sin(elapsed * 3.0 + 1.1) * 0.35; // 0.6 ~ 1.3
+      seedMarker.scale.setScalar(s);
+      seedMarker.position.y = 0.035;
+    }
+    if (coinMarker.visible) {
+      const s = 0.95 + Math.sin(elapsed * 2.6 + 4.2) * 0.35; // 0.6 ~ 1.3
+      coinMarker.scale.setScalar(s);
+      coinMarker.position.y = 0.035;
+    }
+
+    // ---- 3) 距离检测与提示：只有落地（supportY 不为空）才触发；飞行中/空中不触发 ----
+    activeHint = "";
+    activeAction = "";
+
+    if (gameWin) {
+      // 通关最高优先级：其余交互全部锁定，tip 只显示游戏完成
+      activeHint = "游戏完成！";
+    } else {
+      const supportName = !flying ? getSupportObjectName() : "";
+      const grounded = supportName !== "";
+      if (grounded) {
+        const bx = birdPos.x, bz = birdPos.z, by = birdPos.y;
+
+        // 8. 发光正方体（最高优先级）
+        if (!activeAction && colCube.visible) {
+          const dx = bx - colPos.cube.x, dz = bz - colPos.cube.z;
+          if (dx * dx + dz * dz <= 2.3 * 2.3 && Math.abs(by - colPos.cube.y) <= 2.1) {
+            activeHint = "按 E 获取神秘方块";
+            activeAction = "cube";
+          }
+        }
+
+        // 6. 糖（柜台右侧上方，v37 恢复）：靠近直接按 E 拾取
+        if (!activeAction && !activeHint && !collected_candy && colCandy.visible) {
+          const dx = bx - colPos.candy.x, dz = bz - colPos.candy.z;
+          if (dx * dx + dz * dz <= 1.8 * 1.8 && Math.abs(by - colPos.candy.y) <= 1.8) {
+            activeHint = "按 E 拾取糖";
+            activeAction = "candy";
+          }
+        }
+
+        // 柜台提示：跳上柜台/台面只提示“有个罐子”，无互动键（远离糖时）
+        if (!activeAction && !activeHint &&
+            (supportName === "landable-counter" || supportName === "landable-counter-top")) {
+          activeHint = "有个罐子";
+        }
+
+        // 1. 荷花上的鸟蛋（初始显示，可直接按 E 收集）
+        if (!activeAction && !collected_egg && !eggPlaced) {
+          const dx = bx - colPos.egg.x, dz = bz - colPos.egg.z;
+          if (dx * dx + dz * dz <= 1.8 * 1.8 && Math.abs(by - colPos.egg.y) <= 2.6) {
+            activeHint = "按 E 拾取鸟蛋";
+            activeAction = "egg";
+          }
+        }
+
+        // 2a. 桌子左边底下的树枝
+        if (!activeAction && !activeHint && !collected_branch) {
+          const dx = bx - colPos.branch.x, dz = bz - colPos.branch.z;
+          if (dx * dx + dz * dz <= 1.6 * 1.6 && Math.abs(by - colPos.branch.y) <= 1.5) {
+            activeHint = "按 E 拾取树枝";
+            activeAction = "branch";
+          }
+        }
+
+        // 2b. 屋顶鸟巢：按流程依次提示 好像还差什么东西 → 组装鸟巢 → 把蛋物归原主 → 冰淇淋
+        if (!activeAction && !activeHint) {
+          const dx = bx - colPos.nest.x, dz = bz - colPos.nest.z;
+          if (dx * dx + dz * dz <= 2.4 * 2.4 && Math.abs(by - colPos.nest.y) <= 1.6) {
+            if (!collected_branch) {
+              activeHint = "好像还差什么东西";
+            } else if (!nestBuilt) {
+              activeHint = "按 E 组装鸟巢";
+              activeAction = "nest";
+            } else if (!eggPlaced && collected_egg) {
+              activeHint = "按 E 把蛋物归原主";
+              activeAction = "placeEgg";
+            } else if (eggPlaced && !collected_icecream) {
+              activeHint = "按 E 拾取冰淇淋";
+              activeAction = "icecream";
+            }
+          }
+        }
+
+        // 3a. 桌子右边底下的种子挖掘×标记
+        if (!activeAction && !activeHint && !dug_seed) {
+          const dx = bx - colPos.seed.x, dz = bz - colPos.seed.z;
+          if (dx * dx + dz * dz <= 1.6 * 1.6 && Math.abs(by - colPos.seed.y) <= 1.5) {
+            activeHint = "按 E 挖掘";
+            activeAction = "digSeed";
+          }
+        }
+
+        // 3b. 种子挖出后：靠近种子按 E 拾取
+        if (!activeAction && !activeHint && dug_seed && !collected_seed) {
+          const dx = bx - colPos.seed.x, dz = bz - colPos.seed.z;
+          if (dx * dx + dz * dz <= 1.6 * 1.6 && Math.abs(by - colPos.seed.y) <= 1.5) {
+            activeHint = "按 E 拾取种子";
+            activeAction = "seed";
+          }
+        }
+
+        // 4. 原硬币位点：挖掘× → 拾取硬币 → 埋种子（需已收集种子）→ 5 秒后蝗虫 → 吃掉
+        if (!activeAction && !activeHint) {
+          const dx = bx - colPos.coin.x, dz = bz - colPos.coin.z;
+          if (dx * dx + dz * dz <= 1.6 * 1.6 && Math.abs(by - colPos.coin.y) <= 1.5) {
+            if (!coinRevealed) {
+              activeHint = "按 E 挖掘";
+              activeAction = "digCoin";
+            } else if (!dug_coin) {
+              activeHint = "按 E 拾取硬币";
+              activeAction = "coin";
+            } else if (!seedPlanted) {
+              if (collected_seed) {
+                activeHint = "要不要把种子埋下去，按 E 埋下种子";
+                activeAction = "plantSeed";
+              } else {
+                activeHint = "好像可以埋点什么东西"; // 尚未收集种子：仅提示，无互动键
+              }
+            } else if (isLocustReady() && !bugEaten) {
+              activeHint = "按 E 吃掉蝗虫";
+              activeAction = "bug";
+            }
+          }
+        }
+      }
+    }
+
+    // ---- 4) 复用页面现有的 #tip 元素（不新增 DOM）；HTML 每帧先写默认文案，这里后写覆盖 ----
+    if (typeof document !== "undefined") {
+      const tipDom = document.getElementById("tip");
+      if (tipDom) {
+        if (gameWin) {
+          tipDom.style.display = "block";
+          tipDom.innerText = "游戏完成！";
+        } else if (activeHint) {
+          tipDom.style.display = "block";
+          tipDom.innerText = activeHint;
+        }
+      }
+    }
+  }
+
+  // E 键交互入口（仅当帧内存在有效交互区域且已落地时生效；gameWin 后全部锁定）
+  function onCollectKeyDown(e) {
+    if (e.repeat) return;
+    if (e.code !== "KeyE" && e.key !== "e" && e.key !== "E") return;
+    if (gameWin) return;
+    if (flying) return;
+    if (!activeAction) return;
+
+    switch (activeAction) {
+      case "branch":
+        if (!collected_branch) collected_branch = true;
+        break;
+      case "nest":
+        if (collected_branch && !nestBuilt) nestBuilt = true;
+        break;
+      case "egg":
+        if (!collected_egg && !eggPlaced) collected_egg = true;
+        break;
+      case "placeEgg":
+        if (nestBuilt && collected_egg && !eggPlaced) eggPlaced = true;
+        break;
+      case "digSeed":
+        if (!dug_seed) dug_seed = true;
+        break;
+      case "seed":
+        if (dug_seed && !collected_seed) collected_seed = true;
+        break;
+      case "digCoin":
+        if (!coinRevealed) coinRevealed = true;
+        break;
+      case "coin":
+        if (coinRevealed && !dug_coin) dug_coin = true;
+        break;
+      case "plantSeed":
+        if (dug_coin && collected_seed && !seedPlanted) {
+          seedPlanted = true;
+          seedPlantedAt = elapsed;
+        }
+        break;
+      case "bug":
+        if (isLocustReady() && !bugEaten) bugEaten = true;
+        break;
+      case "icecream":
+        if (eggPlaced && !collected_icecream) collected_icecream = true;
+        break;
+      case "candy":
+        if (!collected_candy) collected_candy = true;
+        break;
+      case "cube":
+        gameWin = true;
+        break;
+    }
+
+    // 交互后立刻刷新显隐与提示，避免出现一帧延迟或重复触发
+    activeAction = "";
+    activeHint = "";
+    syncCollectVisibility();
+    if (typeof document !== "undefined" && gameWin) {
+      const tipDom = document.getElementById("tip");
+      if (tipDom) {
+        tipDom.style.display = "block";
+        tipDom.innerText = "游戏完成！";
+      }
+    }
+  }
+
+  // 当前已收集物品数量（8 件：树枝/鸟蛋/种子/硬币/蝗虫/糖/冰淇淋/发光方块）
+  function countCollectedItems() {
+    let n = 0;
+    if (collected_branch) n++;                  // 1 树枝
+    if (collected_egg || eggPlaced) n++;        // 2 鸟蛋（拾取或已放入鸟巢）
+    if (collected_seed) n++;                    // 3 种子
+    if (dug_coin) n++;                          // 4 硬币
+    if (bugEaten) n++;                          // 5 蝗虫
+    if (collected_candy) n++;                   // 6 糖
+    if (collected_icecream) n++;                // 7 冰淇淋
+    if (gameWin) n++;                           // 8 发光方块
+    return n;
   }
 
   // ============================================================================
@@ -1547,7 +2425,7 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
         birdPos.x = Math.max(-BOUND, Math.min(BOUND, birdPos.x));
         birdPos.z = Math.max(-BOUND, Math.min(BOUND, birdPos.z));
 
-        if (birdPos.y < 0.8) resolveCollisions();
+        resolveCollisions(); // 【v38】不再只在 y<0.8 时判定：站在高处走路也按身体高度范围做碰撞（防穿出货架背板）
 
         const targetYaw = Math.atan2(moveDir.x, moveDir.z);
         let dyaw = targetYaw - bird.rotation.y;
@@ -1578,8 +2456,10 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
 
     }
 
-    // ---------------- 飞行：水平插值 + 垂直正弦弧线，落地精确贴合 ----------------
+    // ---------------- 飞行：先升空再水平飞 + 平滑落点；撞到碰撞盒即停下坠落 ----------------
     if (flying) {
+      const prevT = flyT;
+      const prevY = birdPos.y;
       flyT += dt / flyDur;
       if (flyT >= 1) {
         flying = false;
@@ -1589,9 +2469,23 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
         if (footL) footL.position.z = 0.05;
         if (footR) footR.position.z = 0.05;
       } else {
-        birdPos.lerpVectors(flyFrom, flyTo, flyT);
-        birdPos.y = flyFrom.y + (flyTo.y - flyFrom.y) * flyT
-                  + flyPeak * Math.sin(Math.PI * flyT);
+        flightCandidateAt(flyT, prevY, _flyPos);
+        if (flightBlocked(_flyPos.x, _flyPos.y, _flyPos.z) &&
+            !flightBlocked(birdPos.x, birdPos.y, birdPos.z)) {
+          // 撞到碰撞盒（墙/屋顶/货架/篱笆等）：沿本帧轨迹二分找到最后不碰撞点，结束飞行 → 原地坠落
+          let lo = prevT, hi = flyT;
+          for (let it = 0; it < 12; it++) {
+            const mid = (lo + hi) / 2;
+            flightCandidateAt(mid, prevY, _flyPos);
+            if (flightBlocked(_flyPos.x, _flyPos.y, _flyPos.z)) hi = mid;
+            else lo = mid;
+          }
+          flightCandidateAt(lo, prevY, _flyPos);
+          birdPos.copy(_flyPos);
+          flying = false;
+        } else {
+          birdPos.copy(_flyPos);
+        }
       }
       // 飞行期间面朝目标方向
       const dx = flyTo.x - bird.position.x, dz = flyTo.z - bird.position.z;
@@ -1683,7 +2577,7 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
         for (const pk of peaks) {
           const d = t - pk;
           if (d >= 0 && d < halfPulse * 2) {
-            tailLift += Math.sin((d / (halfPulse * 2)) * Math.PI) * 0.34;
+            tailLift += Math.sin((d / (halfPulse * 2)) * Math.PI) * 0.8;
           }
         }
         if (t > 1.75) idleTailStart = -1; // 一轮结束
@@ -1752,6 +2646,9 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
         }
       }
     }
+
+    // ---------------- v35 新增收集物品系统（独立于上方小鸟/灯光逻辑）----------------
+    updateCollectSystem(dt);
   }
 
   // ============================================================================
@@ -1783,6 +2680,7 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
     dom.removeEventListener("pointermove", onPointerMove);
     dom.removeEventListener("pointerleave", onPointerLeave);
     dom.removeEventListener("wheel", onWheel);
+    window.removeEventListener("keydown", onCollectKeyDown);
 
     // 从 scene 移除所有本模块添加的物体，并释放几何体
     for (const root of addedRoots) {
@@ -1808,6 +2706,31 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
     enumerable: true,
     configurable: true
   });
+  // v35/v36：收集系统全部状态通过 getter 导出给外层（读取时始终是最新值）
+  const collectStateGetters = {
+    collected_branch: () => collected_branch,
+    nestBuilt: () => nestBuilt,
+    collected_egg: () => collected_egg,
+    eggPlaced: () => eggPlaced,
+    dug_seed: () => dug_seed,
+    collected_seed: () => collected_seed,
+    dug_coin: () => dug_coin,
+    seedPlanted: () => seedPlanted,
+    bugEaten: () => bugEaten,
+    collected_candy: () => collected_candy,
+    collected_icecream: () => collected_icecream,
+    gameWin: () => gameWin,
+    ceilingLightOn: () => ceilingLightOn,
+    collectedCount: () => countCollectedItems(),
+    totalItems: () => TOTAL_ITEMS
+  };
+  for (const key of Object.keys(collectStateGetters)) {
+    Object.defineProperty(api, key, {
+      get: collectStateGetters[key],
+      enumerable: true,
+      configurable: true
+    });
+  }
   return api;
 }
 
