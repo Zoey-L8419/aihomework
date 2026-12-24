@@ -2314,8 +2314,9 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
     colCandy.visible = !collected_candy;                         // 糖：拾取后消失（v37 恢复）
     colIcecream.visible = eggPlaced && !collected_icecream;      // 冰淇淋：鸟蛋入巢后出现
     colCube.visible = (!ceilingLightOn) && !gameWin;             // 发光方块：关灯且未通关才显示
-    seedMarker.visible = !dug_seed;                              // 种子×标记：挖掘后隐藏
-    coinMarker.visible = !coinRevealed;                          // 硬币×标记：挖掘后隐藏
+    // ×标记：按需求始终显示，收集/挖掘/通关都不隐藏，作为固定地点提示
+    seedMarker.visible = true;
+    coinMarker.visible = true;
   }
 
   // 每帧：浮动动画 / 标记闪烁 / 可见性 / 距离检测 / #tip 文案
@@ -2460,7 +2461,7 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
                 activeHint = "好像可以埋点什么东西"; // 尚未收集种子：仅提示，无互动键
               }
             } else if (isLocustReady() && !bugEaten) {
-              activeHint = "按 E 吃掉蝗虫";
+              activeHint = "按 E 吃掉虫子";
               activeAction = "bug";
             }
           }
