@@ -156,6 +156,18 @@
 // v38 本轮修复（只改行走碰撞，其余小鸟/场景/飞行/收集逻辑全部不动）：
 //   - 走路时站在货架层板等高处不再跳过碰撞判定：按脚底~头顶高度范围对所有碰撞盒做判定（0.03 容差避免把脚下平台当障碍），
 //     货架整体盒标记 walkFloorOnly 仅地面生效，层板高度用背板/侧板/高位商品真实盒阻挡 → 不会再从背板穿出屋外
+// v39 本轮清理（灯开关迁移 + 旧拾取代码删除 + 状态复位）：
+//   - run-wagtail.html 删除顶灯 window keydown 监听；JS 模块 onCollectKeyDown 中 activeAction==="" && showLightSwitchHint 时切换顶灯
+//   - update 中整块删除旧 collectibles 浮动/距离自动拾取代码；删除 collectibles/collected/gameEnded 变量，gameEnded 全部改为 gameWin
+//   - destroy() 复位全部收集/通关/提示/灯光状态并关闭结束遮罩，顶灯恢复开灯，供后续多游戏切换互不干扰
+// v41 本轮（资源释放 + 灯光内聚 + 多游戏切换安全）：
+//   - destroy() 现在释放全部 GPU 资源：遍历 addedRoots 释放 geometry + 材质 + 材质所有 map 贴图（去重），
+//     单独释放 7 张基础贴图、tiledMat/pixelPropMat 缓存材质与独立材质；室内灯 shadow map、灯 target 一并移除
+//   - 室内聚光灯整段从 run-wagtail.html 迁到本模块：init() 内按 ceiling-light 模型位置创建 name="ceiling-spot"，
+//     HTML 只保留环境光；findCeilingSpot 只认本模块引用，切游戏不误操作别的游戏的灯
+//   - destroy 幂等 + destroyed 标志：destroy 后 update/pointer/init 直接返回，重复 destroy 不重复释放，
+//     复位所有状态/集合/DOM/进度条，并调用 window.__wagtailStopLoop 停止外层渲染循环
+//   - 移除 MeshToonMaterial 上无效的 flatShading 参数（r160 不支持，会刷控制台警告）
 // ============================================================================
 import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
 export default function makeWagtailGame(birdUser, scene, camera, renderer) {
@@ -192,13 +204,17 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
   let flyT = 0, flyDur = 0, flyPeak = 0;
   let supportY = 0;
 
-  let collectibles = [];
-  let collected = 0;
-  let gameEnded = false;
   let elapsed = 0;
+  let initialized = false;
 
   let raycaster = null;
   let landables = [];                  // 可降落表面（射线检测目标）
+  // 总框架可通过 regions[name].meshes 统一访问可拾取/可降落网格。
+  // landables 在 destroy 中使用 length=0 原地清空，因此这里的数组引用始终有效。
+  const regions = {
+    landable: { name: "landable", meshes: landables },
+    bird: { name: "bird", meshes: [] }
+  };
   let colliders = [];                  // 碰撞盒 {minX,maxX,minZ,maxZ,minY?,maxY?,noFly?}（v34：带高度范围，供飞行体积碰撞使用）
   let roofSurface = null;              // v34：屋顶可降落面信息 {y,minX,maxX,minZ,maxZ}，点击屋顶时把落点对齐到屋顶顶面
   const addedRoots = [];               // 所有加入 scene 的根节点，destroy 时清理
@@ -232,10 +248,112 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
   // 收集系统内部辅助状态
   let coinRevealed = false;           // 硬币是否已挖出实体（未拾取前为 true）
   let seedPlantedAt = -1;             // 埋下种子的时刻（elapsed），5 秒后蝗虫出现
-  let ceilingLightOn = true;          // 与页面顶灯同步（读取页面 SpotLight.visible）
-  let ceilingSpotRef = null;          // 页面创建的室内聚光灯引用
+  let ceilingLightOn = true;          // 室内灯开关状态（灯由本模块创建，见 ensureCeilingSpot）
+  let ceilingSpotRef = null;          // 本模块创建的室内聚光灯引用（多游戏切换时精准清理，不碰别的游戏的灯）
+  let ceilingSpotTarget = null;       // 室内聚光灯的 target（同由本模块创建/清理）
+  let ceilingLampMesh = null;         // ceiling-light 灯面模型（开关时同步亮暗）
+  let destroyed = false;              // destroy 后阻止 update/draw/pointer 继续运行，避免残留动画
   let activeHint = "";                // 当前应显示的提示文案
   let activeAction = "";              // 当前可执行的交互标识
+
+  // 开场引导与首次行为科普卡
+  let introElapsed = 0;
+  let introDismissed = false;
+  let walkCardShown = false;
+  let flyCardShown = false;
+  let scienceStack = null;
+  let scienceStyle = null;
+  const INTRO_FIRST = "你是一只白鹡鸰";
+  const INTRO_SECOND = "移动鼠标，放大缩小看看周边有什么";
+  const WAGTAIL_SCIENCE_CARDS = {
+    walk: {
+      title: "翘尾巴的小鸟",
+      body: "白鹡鸰黑白相间，身形修长，最爱在空地、水边和路边快步走。它平时尾巴会不停上下翘动，像在打节拍，停停走走、走走停停。它主要吃昆虫和小型无脊椎动物，常在地面边走边找食。你收集物品时的每一步，都是它真实的日常节奏。"
+    },
+    flight: {
+      title: "波浪式飞行的白鹡鸰",
+      body: "白鹡鸰飞行时翅膀一收一展，路线呈明显的波浪状，边飞边叫，声音清脆。它的尾羽黑白分明，外侧尾羽白色，停栖或行走时尾巴常上下摆动。它不怕人，城市绿地、河滩、农田都能见到，是常见又活泼的邻居。"
+    }
+  };
+
+  function ensureScienceCardLayer() {
+    if (typeof document === "undefined" || scienceStack) return;
+
+    scienceStyle = document.createElement("style");
+    scienceStyle.id = "wagtail-science-card-style";
+    scienceStyle.textContent = `
+      #wagtail-science-stack {
+        position: fixed; left: 18px; top: 50%; transform: translateY(-50%);
+        z-index: 40; display: flex; flex-direction: column; gap: 12px;
+        width: min(330px, calc(100vw - 36px)); max-height: calc(100vh - 28px);
+        overflow-y: auto; pointer-events: none; user-select: none;
+      }
+      .wagtail-science-card {
+        padding: 15px 17px 16px; border-radius: 16px;
+        color: #263226; background: rgba(255, 252, 238, .94);
+        border: 2px solid rgba(91, 112, 72, .55);
+        box-shadow: 0 12px 30px rgba(0,0,0,.22), inset 0 0 0 3px rgba(255,255,255,.5);
+        opacity: 0; transform: translateX(-18px);
+        transition: opacity .28s ease, transform .28s cubic-bezier(.18,1.2,.32,1);
+        backdrop-filter: blur(5px);
+      }
+      .wagtail-science-card.show { opacity: 1; transform: translateX(0); }
+      .wagtail-science-card h3 {
+        margin: 0 0 8px; font-size: 17px; line-height: 1.35; color: #405d2c;
+      }
+      .wagtail-science-card p {
+        margin: 0; font-size: 13px; line-height: 1.78; color: #4f4434;
+      }
+      @media (max-width: 720px) {
+        #wagtail-science-stack { left: 10px; width: min(300px, calc(100vw - 20px)); }
+        .wagtail-science-card { padding: 12px 14px; }
+        .wagtail-science-card h3 { font-size: 15px; }
+        .wagtail-science-card p { font-size: 12px; }
+      }
+    `;
+    document.head.appendChild(scienceStyle);
+
+    scienceStack = document.createElement("div");
+    scienceStack.id = "wagtail-science-stack";
+    scienceStack.setAttribute("aria-live", "polite");
+    document.body.appendChild(scienceStack);
+  }
+
+  function showScienceCard(key) {
+    const data = WAGTAIL_SCIENCE_CARDS[key];
+    if (!data || typeof document === "undefined") return;
+    ensureScienceCardLayer();
+    if (!scienceStack || scienceStack.querySelector(`[data-card="${key}"]`)) return;
+
+    const card = document.createElement("section");
+    card.className = "wagtail-science-card";
+    card.dataset.card = key;
+
+    const title = document.createElement("h3");
+    title.textContent = data.title;
+    const body = document.createElement("p");
+    body.textContent = data.body;
+    card.append(title, body);
+    scienceStack.appendChild(card);
+
+    requestAnimationFrame(() => card.classList.add("show"));
+  }
+
+  function dismissIntro() {
+    introDismissed = true;
+  }
+
+  function destroyScienceCards() {
+    if (scienceStack) {
+      scienceStack.remove();
+      scienceStack = null;
+    }
+    if (scienceStyle) {
+      scienceStyle.remove();
+      scienceStyle = null;
+    }
+  }
+
   // 收集物模型 / 标记引用与位置锚点（init 中赋值）
   let colBranch = null, colEgg = null, colSeed = null, colCoin = null, colBug = null;
   let colCandy = null, colIcecream = null, colCube = null;
@@ -472,6 +590,8 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
   // init() — 生成所有白模场景物体
   // ============================================================================
   function init() {
+    if (destroyed || initialized) return; // 已销毁实例不可复用；重复 init 也不重复生成场景
+    initialized = true;
     raycaster = new THREE.Raycaster();
    birdPos = new THREE.Vector3(0, 0, 13); // 出生点：房子门前的草地上
     moveDir = new THREE.Vector3();
@@ -548,10 +668,13 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
       beak.rotation.x = Math.PI / 2;
       beak.position.set(0, -0.02, 0.3);
       headPivot.add(beak);
+      const eyes = new THREE.Group();
+      eyes.name = "wagtail-eyes";
+      headPivot.add(eyes);
       for (const x of [-0.105, 0.105]) {
         const eye = new THREE.Mesh(new THREE.SphereGeometry(0.033, 8, 8), featherBlack);
         eye.position.set(x, 0.04, 0.225);
-        headPivot.add(eye);
+        eyes.add(eye);
       }
 
       // ---- 翅膀（独立 Group，保留 rotation.z 扇翅动画）：黑翼 + 白翼斑 + 白羽缘 ----
@@ -653,6 +776,8 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
       scene.add(bird);
       addedRoots.push(bird);
     }
+    regions.bird.meshes.length = 0;
+    regions.bird.meshes.push(bird);
 
     // 挂接事件监听（destroy 中移除）
     dom.addEventListener("pointerdown", onPointerDown);
@@ -925,7 +1050,7 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
     //   门板局部坐标：厚 x∈[-0.06,0.06]、高 y∈[-sideDoorH/2,sideDoorH/2]、宽 z∈[-sideDoorW/2,sideDoorW/2]；
     //   铰链在 pivot(z=0)、自由端在 z=-sideDoorW 侧 → 把手 z≈-sideDoorW/2+0.35 靠自由端，y=sideDoorH*0.1(绝对高约门高 60%)。
     {
-      const MAT_HANDLE = new THREE.MeshToonMaterial({ color: 0xb8860b, flatShading: true }); // 深金黄
+      const MAT_HANDLE = new THREE.MeshToonMaterial({ color: 0xb8860b }); // 深金黄
       const hz = -sideDoorW / 2 + 0.35;
       const hy = sideDoorH * 0.1;
       for (const side of [1, -1]) {
@@ -951,10 +1076,10 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
     {
       const lampY = H - 0.35;                 // 屋顶底面 y=H，灯贴其下方
       const frame = addBox(3.3, 0.12, 3.3, 0, lampY, 0,
-        new THREE.MeshToonMaterial({ color: 0x8a7a52, flatShading: true }), false); // 深色底框
+        new THREE.MeshToonMaterial({ color: 0x8a7a52 }), false); // 深色底框
       frame.name = "ceiling-light-frame";
       const lamp = addBox(3.0, 0.16, 3.0, 0, lampY - 0.02, 0,
-        new THREE.MeshToonMaterial({ color: 0xfff3c4, flatShading: true }), false); // 暖白发光面
+        new THREE.MeshToonMaterial({ color: 0xfff3c4 }), false); // 暖白发光面
       lamp.name = "ceiling-light";
     }
 
@@ -965,10 +1090,10 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
       const swZ = D / 2 - wallT - 3.0;        // 靠柜台侧（≈counterZ）
       const swY = 4;                          // 开关离地高度
       const plate = addBox(0.12, 0.9, 0.7, innerX + 0.06, swY, swZ,
-        new THREE.MeshToonMaterial({ color: 0xf2ede0, flatShading: true }), false); // 米白面板
+        new THREE.MeshToonMaterial({ color: 0xf2ede0 }), false); // 米白面板
       plate.name = "light-switch-plate";
       const btn = addBox(0.1, 0.34, 0.4, innerX + 0.17, swY, swZ,
-        new THREE.MeshToonMaterial({ color: 0x8a8a7a, flatShading: true }), false); // 灰色翘板
+        new THREE.MeshToonMaterial({ color: 0x8a8a7a }), false); // 灰色翘板
       btn.name = "light-switch";
     }
 
@@ -1335,45 +1460,26 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
     });
 
     // ------------------------------------------------------------------------
-    // 7. 八个漂浮收集物品 ——【按需求暂时清空，后续自行添加】
-    //    原 itemPositions 与生成循环整体注释保留，collectibles 当前为空数组
+    // 【v39 清理】旧版“8 个漂浮收集物 + 自动拾取”整段已删除（含变量 collectibles / collected / gameEnded），
+    //   现在的收集系统完全在下方 v35 模块内实现，由 E 键交互驱动，不再有自动拾取。
     // ------------------------------------------------------------------------
-    // const itemPositions = [
-    //   [counter.position.x, counterH + 0.35, counter.position.z + STORE_Z],
-    //   [1.5, floorT + 0.35, STORE_Z - 2.0],
-    //   [tableX, tableTopH + 0.35, tableZ],
-    //   [tableX - 0.8, 0.35, tableZ - 0.4],
-    //   [chairX, seatH + 0.35, chairZ],
-    //   [16, 0.35, 16],
-    //   [-16, 0.35, 16],
-    //   [-15, 0.35, -8],
-    // ];
-    // const itemGeo = new THREE.BoxGeometry(0.45, 0.45, 0.45);
-    // for (let i = 0; i < itemPositions.length; i++) {
-    //   const mesh = new THREE.Mesh(itemGeo, MAT_GOLD);
-    //   mesh.position.set(itemPositions[i][0], itemPositions[i][1], itemPositions[i][2]);
-    //   scene.add(mesh);
-    //   addedRoots.push(mesh);
-    //   collectibles.push({ mesh, baseY: itemPositions[i][1], phase: i * 0.9, taken: false });
-    // }
-
     // ========================================================================
     // 【v21 新增装饰植物】仅新增建模：旧几何体/坐标/碰撞盒/原有 landables/材质配置/游戏逻辑全部不动。
     //   全部用很小的 Box 方块堆叠组合 + MeshToonMaterial 纯色平涂像素风，无贴图、无外部图片；
     //   每块尺寸与位置带微小随机差异，避免整齐网格感；纯视觉装饰，小鸟可穿过（不新增任何碰撞盒）。
     //   两个植物 Group 均加入 addedRoots，destroy() 会 traverse 释放全部方块 geometry。
     // ========================================================================
-    const MAT_VINE_MAIN    = new THREE.MeshToonMaterial({ color: 0x397025, flatShading: true }); // 藤蔓主色 深绿
-    const MAT_VINE_LEAF    = new THREE.MeshToonMaterial({ color: 0x62b842, flatShading: true }); // 叶片点缀 浅绿
-    const MAT_LOTUS_LEAF   = new THREE.MeshToonMaterial({ color: 0x488c2e, flatShading: true }); // 荷叶 中绿
-    const MAT_LOTUS_STEM   = new THREE.MeshToonMaterial({ color: 0x2f5c1e, flatShading: true }); // 荷梗 偏暗绿
-    const MAT_LOTUS_FLOWER = new THREE.MeshToonMaterial({ color: 0xe898a2, flatShading: true }); // 荷花花瓣 淡粉（指定主色）
+    const MAT_VINE_MAIN    = new THREE.MeshToonMaterial({ color: 0x397025 }); // 藤蔓主色 深绿
+    const MAT_VINE_LEAF    = new THREE.MeshToonMaterial({ color: 0x62b842 }); // 叶片点缀 浅绿
+    const MAT_LOTUS_LEAF   = new THREE.MeshToonMaterial({ color: 0x488c2e }); // 荷叶 中绿
+    const MAT_LOTUS_STEM   = new THREE.MeshToonMaterial({ color: 0x2f5c1e }); // 荷梗 偏暗绿
+    const MAT_LOTUS_FLOWER = new THREE.MeshToonMaterial({ color: 0xe898a2 }); // 荷花花瓣 淡粉（指定主色）
     // 【v22 精细建模·辅助色】仅在主色基础上增加叶脉/瓣尖/莲蓬等辅助色，主色维持指定值不变
-    const MAT_LOTUS_VEIN   = new THREE.MeshToonMaterial({ color: 0x6fae4a, flatShading: true }); // 荷叶放射叶脉 亮绿
-    const MAT_LOTUS_PETAL_LIGHT = new THREE.MeshToonMaterial({ color: 0xf6c4cc, flatShading: true }); // 内层花瓣 浅粉
-    const MAT_LOTUS_PETAL_TIP   = new THREE.MeshToonMaterial({ color: 0xd9768e, flatShading: true }); // 花瓣尖 深粉
-    const MAT_LOTUS_SEEDPOD = new THREE.MeshToonMaterial({ color: 0xc9c94f, flatShading: true }); // 莲蓬 黄绿
-    const MAT_LOTUS_SEED    = new THREE.MeshToonMaterial({ color: 0x5b6b28, flatShading: true }); // 莲子 深绿
+    const MAT_LOTUS_VEIN   = new THREE.MeshToonMaterial({ color: 0x6fae4a }); // 荷叶放射叶脉 亮绿
+    const MAT_LOTUS_PETAL_LIGHT = new THREE.MeshToonMaterial({ color: 0xf6c4cc }); // 内层花瓣 浅粉
+    const MAT_LOTUS_PETAL_TIP   = new THREE.MeshToonMaterial({ color: 0xd9768e }); // 花瓣尖 深粉
+    const MAT_LOTUS_SEEDPOD = new THREE.MeshToonMaterial({ color: 0xc9c94f }); // 莲蓬 黄绿
+    const MAT_LOTUS_SEED    = new THREE.MeshToonMaterial({ color: 0x5b6b28 }); // 莲子 深绿
     // 确定性伪随机：同一 seed 结果固定（刷新不跳变），但空间分布看起来无规律
     const plantRand = (seed) => {
       const v = Math.sin(seed * 127.1 + 311.7) * 43758.5453;
@@ -1914,10 +2020,9 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
       ground.castShadow = false;
       ground.receiveShadow = true;
     }
-    // 可收集小物件也统一开启，保持画面一致
-    for (const it of collectibles) {
-      setShadowFlags(it.mesh, true, true);
-    }
+
+    // 【室内灯迁移】灯模型(ceiling-light)已建好，现在由本模块创建室内聚光灯；HTML 只写环境光。
+    ensureCeilingSpot();
   }
 
   // ============================================================================
@@ -2066,7 +2171,7 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
   // 点击任意 landable 表面（地面/桌面/椅面/柜台/店内地板），鸟精确飞过去落下
   // ============================================================================
   function flyToNDC(ndc) {
-    if (flying || gameEnded) return;
+    if (flying || gameWin) return; // 【v39】原 gameEnded 全部改为 gameWin
     raycaster.far = Infinity; // 点击飞行需要远距离射线，不能沿用站立检测的 3.2
     raycaster.setFromCamera(ndc, camera);
     const hits = raycaster.intersectObjects(landables, false);
@@ -2087,6 +2192,11 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
 
     const dist = birdPos.distanceTo(target);
     flying = true;
+    dismissIntro();
+    if (!flyCardShown) {
+      flyCardShown = true;
+      showScienceCard("flight");
+    }
     flyFrom = birdPos.clone();
     flyTo = target;
     flyT = 0;
@@ -2099,17 +2209,82 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
   // 【v35 收集物品系统】—— 与原有小鸟运动/灯光逻辑完全分离，仅在 update 末尾调用一次
   // ============================================================================
 
-  // 读取页面顶灯开关状态：不新增光源、不改动页面；只读取页面已创建 SpotLight 的 visible
-  function readCeilingLightOn() {
-    if (!ceilingSpotRef || !ceilingSpotRef.parent) {
-      ceilingSpotRef = null;
-      for (let i = 0; i < scene.children.length; i++) {
-        const o = scene.children[i];
-        if (o && o.isSpotLight) { ceilingSpotRef = o; break; }
-      }
+  // ==========================================================================
+  // 【室内灯 · 由本模块创建与销毁】
+  //   原先这盏 SpotLight 写在 run-wagtail.html；现已整体迁移到 JS：
+  //   HTML 只写环境光（ambient / hemi / sun），室内聚光灯在这里依据 ceiling-light
+  //   模型的世界坐标创建，并在 destroy() 中从 scene 移除 + 释放 shadow map。
+  //   每个游戏实例各持一盏自己的灯，切换游戏时互不残留、互不误操作别人的灯。
+  // ==========================================================================
+  function ensureCeilingSpot() {
+    if (ceilingSpotRef) return;
+    ceilingLampMesh = typeof scene.getObjectByName === "function"
+      ? scene.getObjectByName("ceiling-light") : null;
+    if (!ceilingLampMesh) return;
+    scene.updateMatrixWorld(true);
+    const wp = new THREE.Vector3();
+    ceilingLampMesh.getWorldPosition(wp);
+
+    // target：垂直向下照屋内地面
+    ceilingSpotTarget = new THREE.Object3D();
+    ceilingSpotTarget.name = "ceiling-spot-target";
+    ceilingSpotTarget.position.set(wp.x, 0, wp.z);
+    scene.add(ceilingSpotTarget);
+
+    // 高度约 17.2m：强度 5000 + decay 2；锥角 Math.PI/5.5≈33°，
+    // 地面光斑半径≈11m < 屋内半宽 12.6m，光锥不外溢；castShadow 让屋顶/墙挡光。
+    const spot = new THREE.SpotLight(0xffe8bc, 5000, 24, Math.PI / 5.5, 0.12, 2);
+    spot.name = "ceiling-spot";
+    spot.position.set(wp.x, wp.y - 0.4, wp.z); // 贴在灯模型正下方
+    spot.target = ceilingSpotTarget;
+    spot.castShadow = true;
+    spot.shadow.mapSize.set(1024, 1024);
+    spot.shadow.radius = 0;                    // 像素硬边阴影
+    spot.shadow.bias = -0.0008;
+    spot.shadow.normalBias = 0.03;
+    spot.shadow.camera.near = 0.5;
+    spot.shadow.camera.far = 30;
+    spot.visible = true;                       // 初始开灯
+    scene.add(spot);
+    ceilingSpotRef = spot;
+    ceilingLightOn = true;
+    setLampVisual(true);
+  }
+
+  // 开关时同步灯面材质：开=暖白发光，关=暗灰
+  function setLampVisual(on) {
+    if (!ceilingLampMesh || !ceilingLampMesh.material) return;
+    const mat = ceilingLampMesh.material;
+    if (mat.color && mat.color.setHex) mat.color.setHex(on ? 0xfff3c4 : 0x8f8876);
+    if (mat.emissive && mat.emissive.setHex) {
+      mat.emissive.setHex(on ? 0xffd98a : 0x000000);
+      mat.emissiveIntensity = on ? 2 : 0;
     }
-    if (!ceilingSpotRef) return true; // 页面尚未挂灯时按“开灯”处理（方块隐藏）
-    return ceilingSpotRef.visible !== false;
+  }
+
+  // 只认本模块创建的灯；若已被外部移除则视为无灯，绝不误取其它游戏创建的灯
+  function findCeilingSpot() {
+    if (ceilingSpotRef && ceilingSpotRef.parent) return ceilingSpotRef;
+    return null;
+  }
+
+  function readCeilingLightOn() {
+    const spot = findCeilingSpot();
+    if (!spot) return true; // 尚未创建灯时按“开灯”处理（方块隐藏）
+    return spot.visible !== false;
+  }
+
+  function setCeilingLightState(on) {
+    const spot = findCeilingSpot();
+    if (!spot) return false;
+    spot.visible = !!on;
+    ceilingLightOn = !!on;
+    setLampVisual(on);
+    return true;
+  }
+
+  function toggleCeilingLight() {
+    return setCeilingLightState(!readCeilingLightOn());
   }
 
   // 取小鸟脚下实际支撑面的 name（用于柜台“有个罐子”提示；与 findSupportY 判定一致）
@@ -2300,6 +2475,9 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
         if (gameWin) {
           tipDom.style.display = "block";
           tipDom.innerText = "游戏完成！";
+        } else if (!introDismissed) {
+          tipDom.style.display = "block";
+          tipDom.innerText = introElapsed < 5 ? INTRO_FIRST : INTRO_SECOND;
         } else if (activeHint) {
           tipDom.style.display = "block";
           tipDom.innerText = activeHint;
@@ -2314,6 +2492,16 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
     if (e.code !== "KeyE" && e.key !== "e" && e.key !== "E") return;
     if (gameWin) return;
     if (flying) return;
+
+    // 【v39】顶灯开关：没有任何收集交互、且站在零食罐盖上时按 E 切换顶灯
+    //   （原 run-wagtail.html 的 window keydown 监听已删除，全部集中在这里）
+    if (activeAction === "" && showLightSwitchHint) {
+      if (toggleCeilingLight()) {
+        activeHint = "";
+        syncCollectVisibility(); // 立即刷新发光方块显隐，不等下一帧
+      }
+      return;
+    }
     if (!activeAction) return;
 
     switch (activeAction) {
@@ -2392,7 +2580,9 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
   // update(dt) — 每帧逻辑
   // ============================================================================
   function update(dt) {
+    if (destroyed || !initialized) return; // 未初始化或已销毁时，外层循环空转也不访问场景对象
     elapsed += dt;
+    if (!introDismissed) introElapsed += dt;
     walkingNow = false; // v30：每帧先复位，走路分支再置 true；用于区分静止/走路动画
 
     // ---------------- WASD：按镜头方向移动 ----------------
@@ -2418,6 +2608,11 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
       const supportY = findSupportY();
       if (isMoving) {
         walkingNow = true; // v30：本帧在走路
+        dismissIntro();
+        if (!walkCardShown) {
+          walkCardShown = true;
+          showScienceCard("walk");
+        }
         moveDir.normalize();
         birdPos.x += moveDir.x * WALK_SPEED * dt;
         birdPos.z += moveDir.z * WALK_SPEED * dt;
@@ -2621,33 +2816,8 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
     // ---------------- 相机平滑跟随 ----------------
     updateCamera(dt);
 
-    // ---------------- 收集物：缓慢上下浮动 + 自转 ----------------
-    for (const it of collectibles) {
-      if (it.taken) continue;
-      it.mesh.position.y = it.baseY + Math.sin(elapsed * 2 + it.phase) * 0.15;
-      it.mesh.rotation.y += dt * 1.5;
-    }
-
-    // ---------------- 自动拾取（飞行期间不可收集） ----------------
-    if (!flying && !gameEnded) {
-      for (const it of collectibles) {
-        if (it.taken) continue;
-        const dx = it.mesh.position.x - birdPos.x;
-        const dz = it.mesh.position.z - birdPos.z;
-        const dy = it.mesh.position.y - birdPos.y;
-        if (dx * dx + dz * dz < 1.5 * 1.5 && Math.abs(dy) < 1.8) {
-          it.taken = true;
-          scene.remove(it.mesh);
-          collected++;
-          if (collected >= TOTAL_ITEMS) {
-            gameEnded = true;
-            endGame("wagtail", collected); // 全部收集完成，仅调用一次
-          }
-        }
-      }
-    }
-
-    // ---------------- v35 新增收集物品系统（独立于上方小鸟/灯光逻辑）----------------
+    // ---------------- v35 收集物品系统（独立于上方小鸟/灯光逻辑）----------------
+    // 【v39】旧 collectibles 浮动 + 距离自动拾取代码块已整块删除；收集全部由 E 键交互驱动
     updateCollectSystem(dt);
   }
 
@@ -2660,6 +2830,7 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
   // pointer(x, y) — 外层点击回调
   // ============================================================================
   function pointer(x, y) {
+    if (destroyed || !initialized) return; // 未初始化或销毁后忽略外部点击
     // 内部 pointerdown 刚处理过同一次点击 → 防重复触发
     if (performance.now() - lastInternalTap < 200) return;
 
@@ -2676,23 +2847,134 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
   // destroy() — 移除事件监听并清理场景资源
   // ============================================================================
   function destroy() {
+    if (destroyed) return; // 幂等：重复调用不会重复释放
+    destroyed = true;
+
+    // ---- 1) 移除事件监听 ----
     dom.removeEventListener("pointerdown", onPointerDown);
     dom.removeEventListener("pointermove", onPointerMove);
     dom.removeEventListener("pointerleave", onPointerLeave);
     dom.removeEventListener("wheel", onWheel);
     window.removeEventListener("keydown", onCollectKeyDown);
 
-    // 从 scene 移除所有本模块添加的物体，并释放几何体
+    // ---- 2) 释放 GPU 资源：几何体 / 材质 / 贴图（全部去重，避免重复 dispose）----
+    const disposedGeo = new Set();
+    const disposedMat = new Set();
+    const disposedTex = new Set();
+    const TEX_SLOTS = [
+      "map", "alphaMap", "aoMap", "bumpMap", "normalMap", "displacementMap",
+      "emissiveMap", "envMap", "lightMap", "metalnessMap", "roughnessMap",
+      "specularMap", "specularIntensityMap", "specularColorMap", "gradientMap",
+      "matcap", "clearcoatMap", "clearcoatNormalMap", "clearcoatRoughnessMap",
+      "sheenColorMap", "sheenRoughnessMap", "transmissionMap", "thicknessMap"
+    ];
+    const disposeTexture = (t) => {
+      if (!t || typeof t.isTexture !== "boolean" || !t.isTexture) return;
+      if (disposedTex.has(t)) return;
+      disposedTex.add(t);
+      t.dispose();
+    };
+    const disposeMaterial = (m) => {
+      if (!m || disposedMat.has(m)) return;
+      disposedMat.add(m);
+      for (const slot of TEX_SLOTS) {
+        if (m[slot]) disposeTexture(m[slot]);
+      }
+      m.dispose();
+    };
+
     for (const root of addedRoots) {
       root.traverse((obj) => {
-        if (obj.geometry) obj.geometry.dispose();
+        if (obj.geometry && !disposedGeo.has(obj.geometry)) {
+          disposedGeo.add(obj.geometry);
+          obj.geometry.dispose();
+        }
+        if (obj.material) {
+          if (Array.isArray(obj.material)) obj.material.forEach(disposeMaterial);
+          else disposeMaterial(obj.material);
+        }
       });
       scene.remove(root);
     }
     addedRoots.length = 0;
+
+    // 缓存/独立材质：有些可能未被任何 mesh 引用（或已随 mesh 释放），统一去重清理
+    for (const m of _tiledMatCache.values()) disposeMaterial(m);
+    _tiledMatCache.clear();
+    for (const m of _propMatCache.values()) disposeMaterial(m);
+    _propMatCache.clear();
+    for (const m of [MAT_WHITE, MAT_GRAY, MAT_WOOD, MAT_GOLD, MAT_GLASS, MAT_PIXEL_DRINK_GLASS]) {
+      disposeMaterial(m);
+    }
+    // 基础贴图是 clone 的源图，不在任何 mesh.material.map 上，需单独释放
+    for (const t of [TEX_GRASS, TEX_ROOF, TEX_WALL, TEX_WOOD, TEX_WOOD2, TEX_WOOD3, TEX_FLOOR]) {
+      disposeTexture(t);
+    }
+
+    // ---- 3) 室内灯：从 scene 移除、释放 shadow map、断开引用 ----
+    if (ceilingSpotRef) {
+      if (ceilingSpotRef.shadow && typeof ceilingSpotRef.shadow.dispose === "function") {
+        ceilingSpotRef.shadow.dispose(); // 释放 1024×1024 的深度渲染目标
+      }
+      if (typeof ceilingSpotRef.dispose === "function") ceilingSpotRef.dispose();
+      scene.remove(ceilingSpotRef);
+      ceilingSpotRef = null;
+    }
+    if (ceilingSpotTarget) {
+      scene.remove(ceilingSpotTarget);
+      ceilingSpotTarget = null;
+    }
+    ceilingLampMesh = null;
+
+    // ---- 4) 集合与状态复位：避免上一局的残留影响后续切换的游戏 ----
     landables.length = 0;
+    regions.bird.meshes.length = 0;
     colliders.length = 0;
-    collectibles.length = 0;
+    collected_branch = false;
+    nestBuilt = false;
+    collected_egg = false;
+    eggPlaced = false;
+    dug_seed = false;
+    collected_seed = false;
+    dug_coin = false;
+    seedPlanted = false;
+    bugEaten = false;
+    collected_candy = false;
+    collected_icecream = false;
+    gameWin = false;
+    coinRevealed = false;
+    seedPlantedAt = -1;
+    activeHint = "";
+    activeAction = "";
+    introElapsed = 0;
+    introDismissed = false;
+    walkCardShown = false;
+    flyCardShown = false;
+    destroyScienceCards();
+    showLightSwitchHint = false;
+    ceilingLightOn = true;
+    colBranch = colEgg = colSeed = colCoin = colBug = null;
+    colCandy = colIcecream = colCube = null;
+    seedMarker = coinMarker = null;
+
+    // ---- 5) DOM 复位并停止测试页渲染循环（若外层提供钩子）----
+    if (typeof document !== "undefined") {
+      const tipDom = document.getElementById("tip");
+      if (tipDom) {
+        tipDom.style.display = "none";
+        tipDom.innerText = "";
+      }
+      const overDom = document.getElementById("gameover");
+      if (overDom && overDom.classList) overDom.classList.remove("show");
+      // 结束页进度条复位，避免上一局的进度残留到下一次游戏
+      const pf = document.getElementById("progress-fill");
+      if (pf) pf.style.width = "0%";
+      const pc = document.getElementById("progress-count");
+      if (pc) pc.textContent = "0";
+    }
+    if (typeof window !== "undefined" && typeof window.__wagtailStopLoop === "function") {
+      window.__wagtailStopLoop();
+    }
   }
 
   // ============================================================================
@@ -2700,7 +2982,7 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
   //   showLightSwitchHint 用 getter 实时读取模块内变量（否则导出的是返回瞬间的旧布尔值，
   //   外层按 E 判断提示时会永远是 false）。
   // ============================================================================
-  const api = { hint, init, update, draw, pointer, destroy };
+  const api = { hint, init, update, draw, pointer, destroy, regions };
   Object.defineProperty(api, "showLightSwitchHint", {
     get() { return showLightSwitchHint; },
     enumerable: true,
