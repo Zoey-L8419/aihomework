@@ -64,12 +64,16 @@
       display: none;
       align-items: center;
       justify-content: center;
+      padding: 42px 112px;
+      overflow-y: auto;
       background: rgba(12, 20, 18, .62);
       backdrop-filter: blur(3px);
     }
     #gameover.show { display: flex; }
     #gameover .panel {
+      position: relative;
       width: min(440px, 86vw);
+      margin: auto;
       padding: 32px 28px 26px;
       border-radius: 22px;
       text-align: center;
@@ -78,6 +82,60 @@
       border: 4px solid #8a5a32;
       box-shadow: 0 18px 50px rgba(0, 0, 0, .35), inset 0 0 0 4px rgba(255,255,255,.55);
       font-family: "Microsoft YaHei", system-ui, sans-serif;
+      overflow: visible;
+    }
+    .end-cutout {
+      position: absolute;
+      z-index: 5;
+      right: -98px;
+      top: 35%;
+      width: 190px;
+      height: auto;
+      pointer-events: none;
+      user-select: none;
+      transform: rotate(8deg);
+      transform-origin: 50% 58%;
+      filter: drop-shadow(0 16px 13px rgba(0, 0, 0, .32));
+      animation: wagtailCutoutIn .58s cubic-bezier(.18, 1.28, .32, 1) both;
+    }
+    #gameover .panel > h1,
+    #gameover .panel > p,
+    #gameover .panel .result-science,
+    #gameover .panel .progress-wrap,
+    #gameover .panel #restart-btn { position: relative; z-index: 2; }
+    @keyframes wagtailCutoutIn {
+      0% { opacity: 0; transform: translate(28px, 22px) rotate(-4deg) scale(.86); }
+      68% { opacity: 1; transform: translate(-5px, -4px) rotate(11deg) scale(1.06); }
+      100% { opacity: 1; transform: translate(0, 0) rotate(8deg) scale(1); }
+    }
+    .result-science {
+      margin: 0 0 20px;
+      padding: 14px 16px;
+      text-align: left;
+      border-radius: 15px;
+      border: 1px solid rgba(138, 90, 50, .38);
+      background: rgba(255, 255, 255, .58);
+      box-shadow: inset 0 0 0 3px rgba(255, 244, 214, .65);
+    }
+    .result-science h2 {
+      margin: 0 0 8px;
+      font-size: 17px;
+      line-height: 1.4;
+      color: #70400f;
+    }
+    .result-science p {
+      margin: 0;
+      font-size: 13px;
+      line-height: 1.82;
+      color: #5b4a34;
+    }
+    @media (max-width: 760px) {
+      #gameover { padding: 58px 18px 24px; }
+      .end-cutout {
+        width: 118px;
+        right: -24px;
+        top: -54px;
+      }
     }
     #gameover h1 {
       margin: 0 0 10px;
@@ -167,8 +225,13 @@
   <!-- 游戏结束画面：收集到发光方块后显示 -->
   <div id="gameover">
     <div class="panel">
-      <h1>游戏完成！</h1>
-      <p>你找到了藏在关灯后的神秘发光方块，<br />白鹡鸰的寻宝之旅圆满结束。</p>
+      <img class="end-cutout" src="textures/icecream-cutout.png" alt="白鹡鸰和蛋筒透明抠图" />
+      <h1>你找到了神秘方块</h1>
+      <p>白鹡鸰被吸了进去，小鸟是否会开始下一段神秘之旅呢</p>
+      <section class="result-science">
+        <h2>水边的小忙人</h2>
+        <p>白鹡鸰常在水边、草地和开阔地面活动，吃昆虫和小型无脊椎动物。它走路快、尾巴翘，飞行呈波浪形，是识别它的三个关键动作。它适应力强，人类活动的地方也常能见到。下次看到黑白小鸟边走边翘尾，多半就是它。</p>
+      </section>
       <div class="progress-wrap">
         <div class="progress-label">你一共收集到了 <b id="progress-count">0</b> / <b id="progress-total">8</b> 个物品</div>
         <div class="progress-track"><div id="progress-fill" class="progress-fill"></div></div>
@@ -229,7 +292,7 @@
       antialias: true,
       powerPreference: "high-performance"
     });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.shadowMap.enabled = true;
     // 像素硬阴影：PCFHardShadowMap（若 three 版本未内置该常量，退回同样是硬边的 PCFShadowMap）
@@ -265,70 +328,15 @@
     };
 
     const game = makeWagtailGame(null, scene, camera, renderer);
+    window.__birdGame = game;
     game.init();
 
     const clock = new THREE.Clock();
 
     // ==========================================================================
-    // 室内顶灯：按 name="ceiling-light" 取模型世界坐标，挂一盏向下的聚光灯
-    //   初始为开启；只有鸟落在零食罐盖(game.showLightSwitchHint)时按 E 才能切换。
-    //   开启 castShadow，与室外日光阴影叠加出室内体积感；radius=0 保持像素硬阴影。
+    // 室内灯已迁移到 game-wagtail.js：本页只写环境光（ambient / hemi / sun）。
+    // 室内聚光灯由模块在 init() 中按 ceiling-light 模型位置创建，destroy() 时移除并释放。
     // ==========================================================================
-    let ceilingSpot = null;
-    let ceilingLightOn = true; // 开始时灯光打开
-    let lampMesh = null;       // ceiling-light 模型（开关时同步灯面亮暗）
-
-    const spotTargetObj = new THREE.Object3D();
-    scene.add(spotTargetObj);
-
-    // 开关时同步灯面材质：开=暖白发光，关=暗灰（避免关灯后灯面还是亮的）
-    function setLampVisual(on) {
-      if (!lampMesh || !lampMesh.material) return;
-      const mat = lampMesh.material;
-      mat.color.setHex(on ? 0xfff3c4 : 0x8f8876);
-      if (mat.emissive) {
-        mat.emissive.setHex(on ? 0xffd98a : 0x000000);
-        mat.emissiveIntensity = on ? 2 : 0;
-      }
-    }
-
-    function ensureCeilingSpot() {
-      if (ceilingSpot) return;
-      lampMesh = scene.getObjectByName("ceiling-light");
-      if (!lampMesh) return;
-      scene.updateMatrixWorld(true);
-      const wp = new THREE.Vector3();
-      lampMesh.getWorldPosition(wp);
-
-      // 高度约 17.2m：强度 850 + decay 2 能明显照亮屋内；
-      // 锥角收窄到 ≈33°（Math.PI/5.5）：地面光斑半径≈11m < 屋内半宽12.6m，
-      // 光锥完全落在屋内、不外溢；再配合 castShadow，屋顶与墙体挡住光线，顶上看不见灯光。
-      ceilingSpot = new THREE.SpotLight(0xffe8bc, 5000, 24, Math.PI / 5.5, 0.12, 2);
-      ceilingSpot.position.set(wp.x, wp.y - 0.4, wp.z); // 贴在灯模型正下方
-      spotTargetObj.position.set(wp.x, 0, wp.z);        // 垂直向下照屋内地面
-      ceilingSpot.target = spotTargetObj;
-      ceilingSpot.castShadow = true;                    // 室内灯也投影，与日光阴影叠加
-      ceilingSpot.shadow.mapSize.set(1024, 1024);
-      ceilingSpot.shadow.radius = 0;                    // 硬边
-      ceilingSpot.shadow.bias = -0.0008;
-      ceilingSpot.shadow.normalBias = 0.03;
-      ceilingSpot.shadow.camera.near = 0.5;
-      ceilingSpot.shadow.camera.far = 30;
-      ceilingSpot.visible = ceilingLightOn;
-      scene.add(ceilingSpot);
-      setLampVisual(ceilingLightOn);
-    }
-    ensureCeilingSpot();
-
-    // E 键开关：必须在 game 初始化之后挂载，且读取 getter 实时值
-    window.addEventListener("keydown", (e) => {
-      if (e.repeat) return;
-      if (e.code !== "KeyE") return;
-      if (!game.showLightSwitchHint) return;
-      ceilingLightOn = !ceilingLightOn;
-      if (ceilingSpot) ceilingSpot.visible = ceilingLightOn;
-      setLampVisual(ceilingLightOn);
-    });
 
     // 游戏结束画面：点击「重新开始」刷新页面，完整重置所有收集状态与场景
     const gameoverDom = document.getElementById("gameover");
@@ -339,8 +347,20 @@
       window.location.reload();
     });
 
+    // 供 game-wagtail.js 的 destroy() 调用：游戏结束/切走时停掉本页循环，不再占用 CPU/GPU
+    let loopRunning = true;
+    let rafId = 0;
+    window.__wagtailStopLoop = () => {
+      loopRunning = false;
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = 0;
+      // 用完即从全局移除，避免残留钩子影响后续切换进来的其它游戏
+      try { delete window.__wagtailStopLoop; } catch (_) { window.__wagtailStopLoop = undefined; }
+    };
+
     function animate() {
-        requestAnimationFrame(animate);
+        if (!loopRunning) return;
+        rafId = requestAnimationFrame(animate);
         const dt = Math.min(clock.getDelta(), 0.05);
 
         // =========新增：开关交互提示（复用页面已有的#tip元素）=========
@@ -382,6 +402,9 @@
     window.addEventListener("beforeunload", () => {
       if (typeof game.destroy === "function") game.destroy();
     });
+    window.addEventListener("pagehide", () => {
+      if (typeof game.destroy === "function") game.destroy();
+    }, { once: true });
   </script>
 </body>
 </html>
