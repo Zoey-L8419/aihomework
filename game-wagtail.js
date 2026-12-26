@@ -289,7 +289,8 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
         overflow-y: auto; pointer-events: none; user-select: none;
       }
       .wagtail-science-card {
-        padding: 15px 17px 16px; border-radius: 16px;
+        position: relative;
+        padding: 15px 40px 16px 17px; border-radius: 16px;
         color: #263226; background: rgba(255, 252, 238, .94);
         border: 2px solid rgba(91, 112, 72, .55);
         box-shadow: 0 12px 30px rgba(0,0,0,.22), inset 0 0 0 3px rgba(255,255,255,.5);
@@ -298,6 +299,19 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
         backdrop-filter: blur(5px);
       }
       .wagtail-science-card.show { opacity: 1; transform: translateX(0); }
+      /* 卡片右上角关闭按钮：卡片本身不吃点击，只有这个 × 可点 */
+      .wagtail-science-close {
+        position: absolute; top: 7px; right: 8px;
+        width: 26px; height: 26px; padding: 0;
+        display: flex; align-items: center; justify-content: center;
+        border: 0; border-radius: 50%;
+        font-size: 18px; line-height: 1;
+        color: #405d2c; background: rgba(64, 93, 44, .12);
+        cursor: pointer; pointer-events: auto;
+        transition: background .18s ease, transform .12s ease;
+      }
+      .wagtail-science-close:hover { background: rgba(64, 93, 44, .24); }
+      .wagtail-science-close:active { transform: scale(.9); }
       .wagtail-science-card h3 {
         margin: 0 0 8px; font-size: 17px; line-height: 1.35; color: #405d2c;
       }
@@ -333,7 +347,20 @@ export default function makeWagtailGame(birdUser, scene, camera, renderer) {
     title.textContent = data.title;
     const body = document.createElement("p");
     body.textContent = data.body;
-    card.append(title, body);
+
+    // 右上角关闭按钮：点叉即收起这张科普卡（不响应卡片其它区域的点击，避免挡住场景）
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "wagtail-science-close";
+    closeBtn.setAttribute("aria-label", "关闭这条科普");
+    closeBtn.textContent = "\u00d7";
+    closeBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      card.classList.remove("show");
+      window.setTimeout(() => { if (card.parentNode) card.parentNode.removeChild(card); }, 260);
+    });
+
+    card.append(title, body, closeBtn);
     scienceStack.appendChild(card);
 
     requestAnimationFrame(() => card.classList.add("show"));
