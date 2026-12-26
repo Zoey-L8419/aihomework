@@ -40,6 +40,15 @@
       pointer-events: none;
       user-select: none;
     }
+    #hud .hud-goal {
+      margin: 4px 0 6px;
+      padding: 4px 8px;
+      border-radius: 8px;
+      font-weight: 700;
+      color: #3f6a24;
+      background: rgba(111, 191, 74, .18);
+    }
+    #hud .hud-touch { display: none; }
     #tip {
       position: fixed;
       left: 50%;
@@ -196,6 +205,118 @@
       transform: translateY(4px);
       box-shadow: 0 1px 0 #2f641c, 0 3px 8px rgba(0, 0, 0, .25);
     }
+
+    /* ===== 右上：8 格收集栏 ===== */
+    #collect-bar {
+      position: fixed;
+      right: 14px;
+      top: 50%;
+      transform: translateY(-50%);
+      z-index: 12;
+      padding: 10px 10px 11px;
+      border-radius: 18px;
+      background: rgba(255, 255, 255, .74);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, .16), inset 0 0 0 2px rgba(255, 255, 255, .6);
+      pointer-events: none;
+      user-select: none;
+    }
+    #collect-bar .cb-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 40px);
+      gap: 6px;
+    }
+    #collect-bar .cb-cell {
+      position: relative;
+      width: 40px;
+      height: 40px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 19px;
+      line-height: 1;
+      border-radius: 11px;
+      border: 2px dashed rgba(107, 118, 96, .5);
+      background: rgba(240, 240, 230, .8);
+      filter: grayscale(1);
+      opacity: .4;
+      transition: opacity .25s ease, filter .25s ease, border-color .25s ease,
+                  background .25s ease, box-shadow .25s ease, transform .18s ease;
+    }
+    #collect-bar .cb-cell.filled {
+      filter: none;
+      opacity: 1;
+      border-style: solid;
+      border-color: #6fbf4a;
+      background: linear-gradient(180deg, #fffdf0 0%, #e6f6d3 100%);
+      box-shadow: 0 0 0 3px rgba(111, 191, 74, .18), 0 4px 10px rgba(0, 0, 0, .12);
+      animation: cbPop .34s cubic-bezier(.18, 1.4, .36, 1);
+    }
+    @keyframes cbPop {
+      0% { transform: scale(.72); }
+      60% { transform: scale(1.12); }
+      100% { transform: scale(1); }
+    }
+
+    /* ===== 手机虚拟按键 ===== */
+    #touch-controls { display: none; }
+    #touch-controls .tc-btn {
+      -webkit-tap-highlight-color: transparent;
+      touch-action: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border: 0;
+      border-radius: 14px;
+      font-weight: 700;
+      color: #2f4a2a;
+      background: rgba(255, 255, 255, .8);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, .2), inset 0 0 0 2px rgba(255, 255, 255, .7);
+      user-select: none;
+      transition: transform .08s ease, background .12s ease;
+    }
+    #touch-controls .tc-btn.active {
+      background: rgba(150, 220, 120, .92);
+      transform: scale(.93);
+    }
+    #dpad {
+      position: fixed;
+      left: 16px;
+      bottom: 16px;
+      z-index: 20;
+      display: grid;
+      grid-template-columns: repeat(3, 54px);
+      grid-template-rows: repeat(3, 54px);
+      gap: 6px;
+    }
+    #dpad .up    { grid-area: 1 / 2; }
+    #dpad .left  { grid-area: 2 / 1; }
+    #dpad .down  { grid-area: 3 / 2; }
+    #dpad .right { grid-area: 2 / 3; }
+    #btn-e {
+      position: fixed;
+      right: 20px;
+      bottom: 24px;
+      z-index: 20;
+      width: 74px;
+      height: 74px;
+      border-radius: 50%;
+      font-size: 22px;
+      color: #fff;
+      background: linear-gradient(180deg, #6fbf4a 0%, #4a8f2f 100%);
+      box-shadow: 0 6px 16px rgba(0, 0, 0, .28), inset 0 0 0 3px rgba(255, 255, 255, .35);
+    }
+    @media (pointer: coarse), (max-width: 860px) {
+      #touch-controls { display: block; }
+      .hud-kb { display: none; }
+      .hud-touch { display: block; }
+      #hud { left: 10px; top: 10px; padding: 8px 11px; font-size: 12px; line-height: 1.6; max-width: 46vw; }
+      #collect-bar { right: 8px; padding: 8px 8px 9px; border-radius: 15px; }
+      #collect-bar .cb-grid { grid-template-columns: repeat(2, 34px); gap: 5px; }
+      #collect-bar .cb-cell { width: 34px; height: 34px; font-size: 16px; border-radius: 9px; }
+      #dpad { grid-template-columns: repeat(3, 50px); grid-template-rows: repeat(3, 50px); left: 10px; bottom: 12px; }
+      #btn-e { width: 66px; height: 66px; right: 14px; bottom: 18px; }
+      #tip { font-size: 12px; max-width: 88vw; white-space: normal; text-align: center; bottom: 132px; }
+    }
   </style>
 
   <!-- 让浏览器从 CDN 加载 Three.js；game-wagtail.js 也通过同一个 importmap 引用 -->
@@ -212,12 +333,46 @@
   <div id="game"></div>
 
   <div id="hud">
-    <b>白鹡鸰漫步</b><br />
-    WASD / 方向键：移动<br />
-    鼠标移动：转动视角<br />
-    滚轮：拉近 / 拉远<br />
-    点击地面、桌面、椅面、柜台：起飞降落<br />
-    E：拾取 / 挖掘 / 互动
+    <b>白鹡鸰漫步</b>
+    <div class="hud-goal">找到神秘物品逃离方块空间</div>
+    <div class="hud-kb">
+      WASD / 方向键：移动<br />
+      鼠标移动：转动视角<br />
+      滚轮：拉近 / 拉远<br />
+      点击地面、桌面、椅面、柜台：起飞降落<br />
+      E：拾取 / 挖掘 / 互动
+    </div>
+    <div class="hud-touch">
+      左下方向键：移动<br />
+      单指点击：飞过去 / 降落<br />
+      双指拖动：转视角 · 双指捏合：缩放<br />
+      右下 E：拾取 / 挖掘 / 互动
+    </div>
+  </div>
+
+  <!-- 侧边 8 格收集栏：未收集时为空槽，收集到一件才在对应格子里出现 -->
+  <div id="collect-bar" aria-label="收集栏">
+    <div class="cb-grid">
+      <div class="cb-cell" data-item="branch"></div>
+      <div class="cb-cell" data-item="egg"></div>
+      <div class="cb-cell" data-item="seed"></div>
+      <div class="cb-cell" data-item="coin"></div>
+      <div class="cb-cell" data-item="bug"></div>
+      <div class="cb-cell" data-item="candy"></div>
+      <div class="cb-cell" data-item="icecream"></div>
+      <div class="cb-cell" data-item="cube"></div>
+    </div>
+  </div>
+
+  <!-- 手机虚拟按键：直接映射成键盘事件，模块内部逻辑完全不动 -->
+  <div id="touch-controls">
+    <div id="dpad">
+      <button class="tc-btn up"    type="button" data-code="KeyW" aria-label="前进">▲</button>
+      <button class="tc-btn left"  type="button" data-code="KeyA" aria-label="左移">◀</button>
+      <button class="tc-btn down"  type="button" data-code="KeyS" aria-label="后退">▼</button>
+      <button class="tc-btn right" type="button" data-code="KeyD" aria-label="右移">▶</button>
+    </div>
+    <button id="btn-e" class="tc-btn" type="button" aria-label="互动">E</button>
   </div>
 
   <div id="tip">点击桌子、椅子、柜台或地面，小鸟会飞过去并停住</div>
@@ -321,6 +476,96 @@
       keys[e.code] = false;
     });
 
+    // ==========================================================================
+    // 手机虚拟按键：直接往 window.keys 写同名字段 / 派发 keydown，模块逻辑不改
+    // ==========================================================================
+    (function setupTouchControls() {
+      const dpadButtons = document.querySelectorAll("#dpad .tc-btn");
+      dpadButtons.forEach((btn) => {
+        const code = btn.dataset.code;
+        const press = (ev) => {
+          ev.preventDefault();
+          keys[code] = true;
+          btn.classList.add("active");
+        };
+        const release = (ev) => {
+          if (ev) ev.preventDefault();
+          keys[code] = false;
+          btn.classList.remove("active");
+        };
+        btn.addEventListener("pointerdown", press);
+        btn.addEventListener("pointerup", release);
+        btn.addEventListener("pointercancel", release);
+        btn.addEventListener("pointerleave", release);
+        btn.addEventListener("contextmenu", (ev) => ev.preventDefault());
+      });
+
+      const eBtn = document.getElementById("btn-e");
+      if (eBtn) {
+        const fireE = (ev) => {
+          ev.preventDefault();
+          eBtn.classList.add("active");
+          setTimeout(() => eBtn.classList.remove("active"), 120);
+          window.dispatchEvent(new KeyboardEvent("keydown", {
+            code: "KeyE", key: "e", bubbles: true
+          }));
+        };
+        eBtn.addEventListener("pointerdown", fireE);
+        eBtn.addEventListener("contextmenu", (ev) => ev.preventDefault());
+      }
+
+      // 切到后台/离开页面时清掉按键，避免小鸟一直走
+      const clearKeys = () => { dpadButtons.forEach((b) => { keys[b.dataset.code] = false; b.classList.remove("active"); }); };
+      window.addEventListener("blur", clearKeys);
+      document.addEventListener("visibilitychange", () => { if (document.hidden) clearKeys(); });
+    })();
+
+    // ==========================================================================
+    // 手机双指手势：双指平移=转视角（复用 pointermove），捏合=缩放（复用 wheel）
+    // ==========================================================================
+    (function setupTouchGestures() {
+      const canvas = renderer.domElement;
+      let pinchDist = 0;
+
+      // 第二根手指按下时拦掉画布的 pointerdown，避免双指手势被当成两次“飞过去”
+      window.addEventListener("pointerdown", (ev) => {
+        if (ev.pointerType === "touch" && ev.isPrimary === false) ev.stopPropagation();
+      }, true);
+
+      canvas.addEventListener("touchstart", (ev) => {
+        if (ev.touches.length !== 2) return;
+        const a = ev.touches[0], b = ev.touches[1];
+        pinchDist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 0;
+        ev.preventDefault();
+      }, { passive: false });
+
+      canvas.addEventListener("touchmove", (ev) => {
+        if (ev.touches.length !== 2 || !pinchDist) return;
+        const a = ev.touches[0], b = ev.touches[1];
+        const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1;
+        const midX = (a.clientX + b.clientX) / 2;
+        const midY = (a.clientY + b.clientY) / 2;
+
+        // 转视角
+        canvas.dispatchEvent(new PointerEvent("pointermove", {
+          clientX: midX, clientY: midY, pointerType: "touch", pointerId: 1, bubbles: true
+        }));
+        // 缩放
+        const delta = (pinchDist - dist) * 2.4;
+        if (Math.abs(delta) > 0.5) {
+          canvas.dispatchEvent(new WheelEvent("wheel", {
+            deltaY: delta, bubbles: true, cancelable: true
+          }));
+        }
+        pinchDist = dist;
+        ev.preventDefault();
+      }, { passive: false });
+
+      const endPinch = (ev) => { if (!ev.touches || ev.touches.length < 2) pinchDist = 0; };
+      canvas.addEventListener("touchend", endPinch, { passive: false });
+      canvas.addEventListener("touchcancel", () => { pinchDist = 0; }, { passive: false });
+    })();
+
     // 小组主框架里的结束接口；本地测试先用弹窗显示。
     window.endGame = function (key, score) {
       console.log("endGame:", key, score);
@@ -358,6 +603,47 @@
       try { delete window.__wagtailStopLoop; } catch (_) { window.__wagtailStopLoop = undefined; }
     };
 
+    // ==========================================================================
+    // 侧边 8 格收集栏：每帧读一次模块状态，只有变化时才动 DOM
+    // ==========================================================================
+    const cbCells = Array.from(document.querySelectorAll("#collect-bar .cb-cell"));
+    const CB_ICONS = ["🌿", "🥚", "🌰", "🪙", "🐛", "🍬", "🍦", "🧊"];
+    const CB_NAMES = ["树枝", "鸟蛋", "种子", "硬币", "虫子", "糖", "冰淇淋", "神秘方块"];
+    // 按“实际收集先后”记录物品编号，图标依次填入第 1、2、3…个空格
+    const collectedOrder = [];
+    const knownFlags = [false, false, false, false, false, false, false, false];
+
+    function updateCollectBar() {
+      const flags = [
+        !!game.collected_branch,                              // 1 树枝
+        !!(game.collected_egg || game.eggPlaced),             // 2 鸟蛋
+        !!game.collected_seed,                                // 3 种子
+        !!game.dug_coin,                                      // 4 硬币
+        !!game.bugEaten,                                      // 5 虫子
+        !!game.collected_candy,                               // 6 糖
+        !!game.collected_icecream,                            // 7 冰淇淋
+        !!game.gameWin                                        // 8 神秘方块
+      ];
+
+      // 只在 false→true 的瞬间把该物品追加到队尾，保证格子顺序=收集顺序
+      for (let i = 0; i < flags.length; i++) {
+        if (flags[i] && !knownFlags[i]) {
+          knownFlags[i] = true;
+          if (!collectedOrder.includes(i)) collectedOrder.push(i);
+        }
+      }
+
+      for (let slot = 0; slot < cbCells.length; slot++) {
+        const cell = cbCells[slot];
+        if (!cell) continue;
+        const itemIndex = collectedOrder[slot];
+        const got = typeof itemIndex === "number";
+        cell.classList.toggle("filled", got);
+        cell.textContent = got ? CB_ICONS[itemIndex] : "";
+        if (got) cell.title = CB_NAMES[itemIndex]; else cell.removeAttribute("title");
+      }
+    }
+
     function animate() {
         if (!loopRunning) return;
         rafId = requestAnimationFrame(animate);
@@ -378,6 +664,7 @@
         game.update(dt);
         game.draw();
         renderer.render(scene,camera);
+        updateCollectBar();
 
         // 收集到发光方块（game.gameWin）→ 弹出游戏结束画面
         if (game.gameWin) {
